@@ -184,7 +184,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Verify release assets
+      - name: Verify release assets and generate checksums.txt
         run: |
           set -euo pipefail
           VERSION="$(python3 .github/scripts/release_metadata.py --tag "${GITHUB_REF_NAME}")"
@@ -197,6 +197,8 @@ jobs:
           verify_distribution(Path('dist'), raw, v)
           print('verified all 6 platform archives + omc.json for', v)
           "
+          cat dist/*.zip.sha256 | sort -k2 > dist/checksums.txt
+          cat dist/checksums.txt
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
