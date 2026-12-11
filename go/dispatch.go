@@ -29,7 +29,7 @@ type PluginConfig struct {
 
 func defaultPluginConfig() PluginConfig {
 	return PluginConfig{
-		ModelPrefix: providerID,
+		ModelPrefix: "",
 		AuthDir:     defaultClientAuthDir(),
 	}
 }
@@ -166,7 +166,7 @@ func registration() any {
 			GitHubRepository: "https://github.com/ye4241/omc-qwenwork-oauth",
 			Logo:             pluginLogo,
 			ConfigFields: []pluginapi.ConfigField{
-				{Name: "model_prefix", Type: pluginapi.ConfigFieldTypeString, Default: providerID, Description: "Model ID prefix (default qwenwork; leave empty to expose unprefixed IDs)."},
+				{Name: "model_prefix", Type: pluginapi.ConfigFieldTypeString, Default: "", Description: "Optional model ID prefix (e.g. qwenwork); leave empty to expose unprefixed model IDs."},
 				{Name: "auth_dir", Type: pluginapi.ConfigFieldTypeString, Default: defaultClientAuthDir(), Description: "Optional Windows QwenWork desktop client data directory for local credential import."},
 				{Name: "base_url", Type: pluginapi.ConfigFieldTypeString, Default: "", Description: "Optional HTTPS MaaS base URL override (must pass trusted-host validation)."},
 				{Name: "allowed_hosts", Type: pluginapi.ConfigFieldTypeArray, Description: "Additional trusted HTTPS hostnames (exact match; private IPs remain blocked)."},

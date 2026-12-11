@@ -25,7 +25,7 @@ func TestModelsForAuthFiltering(t *testing.T) {
 
 	// Excluded models wildcard filtering (falls back to static catalog when no callbackID)
 	res, err := s.modelsForAuth(pluginapi.AuthModelRequest{
-		StorageJSON: []byte(`{"type":"qwenwork","token":"tok","excluded_models":["qwenwork/glm-*"]}`),
+		StorageJSON: []byte(`{"type":"qwenwork","token":"tok","excluded_models":["glm-*"]}`),
 		Host: pluginapi.HostConfigSummary{
 			ExcludedModels: map[string][]string{"qwenwork": {"step-5"}},
 		},
@@ -76,6 +76,7 @@ func TestExecutorRetryAndRateLimit(t *testing.T) {
 		t.Fatalf("unexpected URL: %s", wrap.Request.URL)
 		return nil, nil
 	})
+	s.cfg.ModelPrefix = "qwenwork"
 
 	req := executorRPCRequest{
 		ExecutorRequest: pluginapi.ExecutorRequest{
@@ -160,6 +161,7 @@ func TestExecutorStreamSSE(t *testing.T) {
 			return nil, nil
 		}
 	})
+	s.cfg.ModelPrefix = "qwenwork"
 
 	req := executorRPCRequest{
 		ExecutorRequest: pluginapi.ExecutorRequest{
@@ -252,7 +254,7 @@ func TestDynamicModelDiscoveryAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("modelsForAuth failed: %v", err)
 	}
-	if len(res.Models) != 2 || res.Models[0].ID != "qwenwork/qwen4-enterprise" || res.Models[0].ContextLength != 262144 {
+	if len(res.Models) != 2 || res.Models[0].ID != "qwen4-enterprise" || res.Models[0].ContextLength != 262144 {
 		t.Fatalf("unexpected dynamic models: %+v", res.Models)
 	}
 	// Second call within TTL hits cache

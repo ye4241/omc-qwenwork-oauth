@@ -21,7 +21,7 @@ plugins:
   configs:
     omc-qwenwork-oauth:
       enabled: true
-      model_prefix: "qwenwork" # 默认前缀；设为空字符串 "" 则直接暴露原始模型 ID
+      # model_prefix: "qwenwork" # 可选前缀；留空则直接暴露原始模型 ID
       # auth_dir: ""           # 可选，Windows 千问办公客户端目录（仅本机导入模式使用）
       # base_url: ""           # 可选，覆盖换票返回的 MaaS HTTPS 地址
       # allowed_hosts: []      # 可选，附加受信任的 HTTPS 域名白名单
@@ -33,7 +33,7 @@ plugins:
 
 1. 在面板的 **OAuth 管理** 中选择 **QwenWork**；
 2. 在浏览器打开授权链接并完成账号登录；
-3. 浏览器提示打开 `qwenwork-cn://` 时直接取消即可，面板会自动完成轮询并保存 `qwenwork-<名称>-<组织>.json`（个人版为 `qwenwork-<名称>.json`）。
+3. 浏览器提示打开 `qwenwork-cn://` 时直接取消即可，面板会自动完成轮询并保存 `qwenwork-<uid>.json`。
 
 ### 凭证文件导入
 

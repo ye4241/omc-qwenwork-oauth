@@ -15,7 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const deviceFlowTTL = 5 * time.Minute
+const deviceFlowTTL = 10 * time.Minute
 
 type loginSession struct {
 	verifier  string
@@ -107,7 +107,30 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 			Message: "waiting for browser sign-in",
 		}, nil
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+		return pluginapi.AuthLoginPollResponse{
+			Status:  pluginapi.AuthLoginStatusPending,
+			Message: "waiting for browser sign-in",
+		}, nil
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		lower := strings.ToLower(string(resp.Body))
+		if strings.Contains(lower, "access_denied") || strings.Contains(lower, "denied") || strings.Contains(lower, "rejected") {
+			return pluginapi.AuthLoginPollResponse{
+				Status:  pluginapi.AuthLoginStatusError,
+				Message: "authorization was declined in browser",
+			}, nil
+		}
+		if strings.Contains(lower, "expired") {
+			s.mu.Lock()
+			delete(s.logins, state)
+			s.mu.Unlock()
+			return pluginapi.AuthLoginPollResponse{
+				Status:  pluginapi.AuthLoginStatusError,
+				Message: "sign-in session expired; start again",
+			}, nil
+		}
+		// QwenWork may answer HTTP 400 while the user is still on the /consent page; keep polling.
 		return pluginapi.AuthLoginPollResponse{
 			Status:  pluginapi.AuthLoginStatusPending,
 			Message: "waiting for browser sign-in",
@@ -152,7 +175,10 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 	s.mu.Unlock()
 
 	identity := s.fetchAccountIdentity(callbackID, defaultOrigin, token)
-	accountSuffix := friendlyAccountSlug(identity, token)
+	accountSuffix := shortTokenHash(token)
+	if validAccountID(identity.UID) {
+		accountSuffix = identity.UID
+	}
 	fileName := providerID + "-" + accountSuffix + ".json"
 	label := friendlyAccountLabel(identity, accountSuffix)
 
@@ -215,56 +241,6 @@ type accountIdentity struct {
 	OrgName  string
 	Identity string
 	TeamID   string
-}
-
-func sanitizeSlugPart(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	var b strings.Builder
-	prevDash := false
-	for _, ch := range s {
-		switch {
-		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9', ch == '_', ch == '.':
-			b.WriteRune(ch)
-			prevDash = false
-		case ch == '-' || ch == ' ':
-			if b.Len() > 0 && !prevDash {
-				b.WriteByte('-')
-				prevDash = true
-			}
-		}
-		if b.Len() >= 48 {
-			break
-		}
-	}
-	out := strings.Trim(b.String(), "-.")
-	if !validAccountID(out) {
-		return ""
-	}
-	return out
-}
-
-func friendlyAccountSlug(id accountIdentity, token string) string {
-	name := sanitizeSlugPart(id.Name)
-	if name == "" {
-		name = sanitizeSlugPart(id.Username)
-	}
-	org := sanitizeSlugPart(id.OrgName)
-	switch {
-	case name != "" && org != "" && !strings.EqualFold(name, org):
-		return name + "-" + org
-	case name != "":
-		return name
-	case validAccountID(id.UID):
-		if len(id.UID) > 8 {
-			return id.UID[:8]
-		}
-		return id.UID
-	default:
-		return shortTokenHash(token)
-	}
 }
 
 func friendlyAccountLabel(id accountIdentity, fallback string) string {

@@ -97,14 +97,22 @@ func TestRegistrationAndStaticResources(t *testing.T) {
 
 func TestConfigReconfigurePrefix(t *testing.T) {
 	s := newTestService(t, nil)
-	if got := s.config().ModelPrefix; got != "qwenwork" {
-		t.Fatalf("default ModelPrefix = %q, want qwenwork", got)
+	if got := s.config().ModelPrefix; got != "" {
+		t.Fatalf("default ModelPrefix = %q, want empty", got)
 	}
-	req, _ := json.Marshal(map[string]any{"config_yaml": []byte("model_prefix: \"\"\nallowed_hosts:\n  - custom.example.com\n")})
+	req, _ := json.Marshal(map[string]any{"config_yaml": []byte("model_prefix: qwenwork\nallowed_hosts:\n  - custom.example.com\n")})
 	if _, err := s.dispatch(pluginabi.MethodPluginReconfigure, req); err != nil {
 		t.Fatalf("reconfigure failed: %v", err)
 	}
+	if got := s.config().ModelPrefix; got != "qwenwork" {
+		t.Fatalf("reconfigured ModelPrefix = %q, want qwenwork", got)
+	}
+	// Clearing model_prefix (omitted key in YAML) restores unprefixed mode.
+	clearReq, _ := json.Marshal(map[string]any{"config_yaml": []byte("allowed_hosts: []\n")})
+	if _, err := s.dispatch(pluginabi.MethodPluginReconfigure, clearReq); err != nil {
+		t.Fatalf("clear reconfigure failed: %v", err)
+	}
 	if got := s.config().ModelPrefix; got != "" {
-		t.Fatalf("reconfigured ModelPrefix = %q, want empty", got)
+		t.Fatalf("cleared ModelPrefix = %q, want empty", got)
 	}
 }

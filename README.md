@@ -21,7 +21,7 @@ plugins:
   configs:
     omc-qwenwork-oauth:
       enabled: true
-      model_prefix: "qwenwork" # default; set "" to expose unprefixed model IDs
+      # model_prefix: "qwenwork" # optional prefix; leave empty to expose unprefixed model IDs
       # auth_dir: ""           # optional Windows QwenWork desktop data dir
       # base_url: ""           # optional HTTPS MaaS base URL override
       # allowed_hosts: []      # optional additional trusted HTTPS hostnames
@@ -33,7 +33,7 @@ plugins:
 
 1. Open **OAuth Management** in your panel and choose **QwenWork**.
 2. Open the authorization link in your browser and complete sign-in.
-3. If the browser prompts to open `qwenwork-cn://`, you can cancel it; the panel finishes polling automatically and saves `qwenwork-<name>-<org>.json` (or `qwenwork-<name>.json` for personal accounts).
+3. If the browser prompts to open `qwenwork-cn://`, you can cancel it; the panel finishes polling automatically and saves `qwenwork-<uid>.json`.
 
 ### Credential File Import
 

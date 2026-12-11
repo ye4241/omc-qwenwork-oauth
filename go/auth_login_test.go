@@ -32,6 +32,9 @@ func TestDeviceOAuthLoginAndRefresh(t *testing.T) {
 			if pollCount == 1 {
 				return json.Marshal(pluginapi.HTTPResponse{StatusCode: http.StatusNotFound})
 			}
+			if pollCount == 2 {
+				return json.Marshal(pluginapi.HTTPResponse{StatusCode: http.StatusBadRequest, Body: []byte(`{"code":"pending"}`)})
+			}
 			return json.Marshal(pluginapi.HTTPResponse{
 				StatusCode: http.StatusOK,
 				Body:       []byte(`{"token":"tok_abc","refresh_token":"ref_xyz","expires_at":"2026-12-11T12:00:00Z"}`),
@@ -75,11 +78,16 @@ func TestDeviceOAuthLoginAndRefresh(t *testing.T) {
 		t.Fatalf("expected pending on 404, got %+v err=%v", pending, err)
 	}
 
+	pending400, err := s.pollLogin(pluginapi.AuthLoginPollRequest{State: startRes.State}, "cb1")
+	if err != nil || pending400.Status != pluginapi.AuthLoginStatusPending {
+		t.Fatalf("expected pending on 400 during consent, got %+v err=%v", pending400, err)
+	}
+
 	done, err := s.pollLogin(pluginapi.AuthLoginPollRequest{State: startRes.State}, "cb1")
 	if err != nil || done.Status != pluginapi.AuthLoginStatusSuccess || done.Auth.ID == "" {
 		t.Fatalf("expected completed login, got %+v err=%v", done, err)
 	}
-	if done.Auth.FileName != "qwenwork-Alice-Acme.json" || done.Auth.Label != "Alice · Acme" {
+	if done.Auth.FileName != "qwenwork-98fa45ab-ac1c-55ee-ad89-3038511230a7.json" || done.Auth.Label != "Alice · Acme" {
 		t.Fatalf("unexpected auth identity: %+v", done.Auth)
 	}
 
