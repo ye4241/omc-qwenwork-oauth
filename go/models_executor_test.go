@@ -18,26 +18,26 @@ func TestModelsForAuthFiltering(t *testing.T) {
 	// Disabled account returns empty model list
 	disabledRes, err := s.modelsForAuth(pluginapi.AuthModelRequest{
 		StorageJSON: []byte(`{"type":"qwenwork","token":"tok","disabled":true}`),
-	})
+	}, "")
 	if err != nil || len(disabledRes.Models) != 0 {
 		t.Fatalf("expected 0 models for disabled account, got %d err=%v", len(disabledRes.Models), err)
 	}
 
-	// Excluded models wildcard filtering
+	// Excluded models wildcard filtering (falls back to static catalog when no callbackID)
 	res, err := s.modelsForAuth(pluginapi.AuthModelRequest{
 		StorageJSON: []byte(`{"type":"qwenwork","token":"tok","excluded_models":["qwenwork/glm-*"]}`),
 		Host: pluginapi.HostConfigSummary{
-			ExcludedModels: map[string][]string{"qwenwork": {"step-5-preview"}},
+			ExcludedModels: map[string][]string{"qwenwork": {"step-5"}},
 		},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("modelsForAuth failed: %v", err)
 	}
-	if len(res.Models) != len(modelDefs)-4 {
-		t.Fatalf("got %d models, want %d", len(res.Models), len(modelDefs)-4)
+	if len(res.Models) != len(staticModelDefs)-4 {
+		t.Fatalf("got %d models, want %d", len(res.Models), len(staticModelDefs)-4)
 	}
 	for _, m := range res.Models {
-		if strings.Contains(m.ID, "glm-") || strings.Contains(m.ID, "step-5-preview") {
+		if strings.Contains(m.ID, "glm-") || strings.Contains(m.ID, "step-5") {
 			t.Fatalf("excluded model leaked: %s", m.ID)
 		}
 	}
@@ -209,5 +209,66 @@ func TestKimiToolCallEmptyContentPadding(t *testing.T) {
 	}
 	if err := json.Unmarshal(encoded, &out); err != nil || len(out.Messages) != 1 || out.Messages[0].Content != " " {
 		t.Fatalf("expected single-space content padding for kimi tool_calls, got %s", string(encoded))
+	}
+}
+
+func TestDynamicModelDiscoveryAndFallback(t *testing.T) {
+	calls := 0
+	status := http.StatusOK
+	s := newTestService(t, func(method string, payload any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostHTTPDo {
+			t.Fatalf("unexpected method %s", method)
+		}
+		calls++
+		b, _ := json.Marshal(payload)
+		var wrap struct {
+			Request pluginapi.HTTPRequest `json:"request"`
+		}
+		_ = json.Unmarshal(b, &wrap)
+		if !strings.Contains(wrap.Request.URL, "/algo/api/v2/model/list?Encode=1") {
+			t.Fatalf("unexpected model list URL: %s", wrap.Request.URL)
+		}
+		if !strings.HasPrefix(wrap.Request.Headers.Get("Authorization"), "Bearer COSY.") ||
+			wrap.Request.Headers.Get("Cosy-Scene") != "qwork" ||
+			wrap.Request.Headers.Get("Cosy-Clienttype") != "6" ||
+			wrap.Request.Headers.Get("Cosy-Key") == "" {
+			t.Fatalf("missing COSY headers: %+v", wrap.Request.Headers)
+		}
+		if status != http.StatusOK {
+			return json.Marshal(pluginapi.HTTPResponse{StatusCode: status})
+		}
+		return json.Marshal(pluginapi.HTTPResponse{
+			StatusCode: http.StatusOK,
+			Body: []byte(`{"qwork":[
+				{"key":"auto","display_name":"Auto"},
+				{"key":"qwen4-enterprise","display_name":"Qwen4 Enterprise","is_vl":true,"is_reasoning":true,"max_input_tokens":262144},
+				{"key":"flash","display_name":"Flash","is_vl":false,"max_input_tokens":131072}
+			]}`),
+		})
+	})
+
+	storage := []byte(`{"type":"qwenwork","token":"tok_dyn","uid":"u1","machine_id":"m1"}`)
+	res, err := s.modelsForAuth(pluginapi.AuthModelRequest{StorageJSON: storage}, "cb-models")
+	if err != nil {
+		t.Fatalf("modelsForAuth failed: %v", err)
+	}
+	if len(res.Models) != 2 || res.Models[0].ID != "qwenwork/qwen4-enterprise" || res.Models[0].ContextLength != 262144 {
+		t.Fatalf("unexpected dynamic models: %+v", res.Models)
+	}
+	// Second call within TTL hits cache
+	if _, err := s.modelsForAuth(pluginapi.AuthModelRequest{StorageJSON: storage}, "cb-models"); err != nil {
+		t.Fatalf("cached modelsForAuth failed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 upstream model list call (cached), got %d", calls)
+	}
+
+	// Upstream 503 on a fresh credential falls back to static 14-model catalog
+	status = http.StatusServiceUnavailable
+	fallbackRes, err := s.modelsForAuth(pluginapi.AuthModelRequest{
+		StorageJSON: []byte(`{"type":"qwenwork","token":"tok_503","uid":"u2","machine_id":"m2"}`),
+	}, "cb-models-503")
+	if err != nil || len(fallbackRes.Models) != len(staticModelDefs) {
+		t.Fatalf("expected fallback to %d static models, got %d err=%v", len(staticModelDefs), len(fallbackRes.Models), err)
 	}
 }

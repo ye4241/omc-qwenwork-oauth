@@ -58,6 +58,8 @@ type ResolvedCredential struct {
 	RefreshToken string
 	Origin       string
 	UID          string
+	Label        string
+	Email        string
 	MachineID    string
 	AuthKind     string
 	Disabled     bool
@@ -222,6 +224,7 @@ func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
 		RefreshToken: refresh,
 		Origin:       validatedOrigin,
 		UID:          strings.TrimSpace(doc.UID),
+		Label:        firstNonEmpty(doc.Label, doc.DisplayName, doc.Name),
 		MachineID:    strings.TrimSpace(doc.MachineID),
 		AuthKind:     kind,
 		Disabled:     doc.Disabled,

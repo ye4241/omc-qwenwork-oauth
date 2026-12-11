@@ -83,23 +83,25 @@ type Service struct {
 	Now          func() time.Time
 	BaselinePath string
 
-	stopping bool
-	streams  map[string]bool
-	logins   map[string]*loginSession
-	sessions map[string]*sessionTicket
-	hostDir  string
+	stopping    bool
+	streams     map[string]bool
+	logins      map[string]*loginSession
+	sessions    map[string]*sessionTicket
+	modelCaches map[string]cachedModelCatalog
+	hostDir     string
 }
 
 func newService() *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		ctx:      ctx,
-		cancel:   cancel,
-		cfg:      defaultPluginConfig(),
-		RPC:      callHost,
-		streams:  map[string]bool{},
-		logins:   map[string]*loginSession{},
-		sessions: map[string]*sessionTicket{},
+		ctx:         ctx,
+		cancel:      cancel,
+		cfg:         defaultPluginConfig(),
+		RPC:         callHost,
+		streams:     map[string]bool{},
+		logins:      map[string]*loginSession{},
+		sessions:    map[string]*sessionTicket{},
+		modelCaches: map[string]cachedModelCatalog{},
 	}
 }
 
@@ -139,6 +141,7 @@ func (s *Service) Shutdown() {
 	s.streams = map[string]bool{}
 	s.logins = map[string]*loginSession{}
 	s.sessions = map[string]*sessionTicket{}
+	s.modelCaches = map[string]cachedModelCatalog{}
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -281,12 +284,15 @@ func (s *Service) dispatch(method string, b []byte) (any, error) {
 		return pluginapi.ModelResponse{Provider: providerID, Models: []pluginapi.ModelInfo{}}, nil
 
 	case pluginabi.MethodModelForAuth:
-		var r pluginapi.AuthModelRequest
+		var r struct {
+			pluginapi.AuthModelRequest
+			Callback string `json:"host_callback_id"`
+		}
 		if err := decode(&r); err != nil {
 			return nil, err
 		}
 		s.setHostAuthDir(r.Host.AuthDir)
-		return s.modelsForAuth(r)
+		return s.modelsForAuth(r.AuthModelRequest, r.Callback)
 
 	case pluginabi.MethodExecutorExecute:
 		var r executorRPCRequest

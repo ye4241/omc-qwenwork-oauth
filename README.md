@@ -8,6 +8,7 @@ Sign in to your QwenWork account from [Oh My CPA](https://github.com/WizisCool/o
 
 - **PKCE OAuth device login**: Authorize in your browser and automatically persist credentials in the host auth store.
 - **Credential file import**: Import existing QwenWork OAuth JSON files (or optional Windows desktop client local state) directly through the panel's credential import flow.
+- **Live model discovery**: Fetches each account's active QwenWork model catalog dynamically (with a 15-minute cache and a 15-model static fallback catalog).
 - **OpenAI-compatible execution**: Streaming SSE and non-streaming Chat Completions with automatic 2-hour MaaS session ticket caching and single-retry renewal on 401/403.
 - **Normalized quota display**: Plan tier, available/total credit summary, and Daily / Monthly / Other credit progress buckets with exact reset times in the native panel.
 - **No custom plugin UI**: Exposes only embedded static icons and the public `omc.json` declaration.

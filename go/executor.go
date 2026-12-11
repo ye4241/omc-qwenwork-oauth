@@ -83,9 +83,9 @@ func (s *Service) prepareExecution(req executorRPCRequest, stream bool) (Resolve
 		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: only OpenAI Chat Completions is supported", http.StatusBadRequest)
 	}
 	cfg := s.config()
-	clean := cleanModelName(req.Model, cfg.ModelPrefix)
-	if !isKnownModel(clean, "") {
-		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unknown model", http.StatusNotFound)
+	clean := strings.TrimSpace(cleanModelName(req.Model, cfg.ModelPrefix))
+	if clean == "" || strings.ContainsAny(clean, "\r\n\t ") {
+		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: invalid model", http.StatusBadRequest)
 	}
 
 	payload := req.Payload
