@@ -1,73 +1,211 @@
-name: Build and Test
+name: Build and Release
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
   pull_request:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PLUGIN_ID: omc-qwenwork-oauth
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: Test
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
-      - name: Download Go modules
-        run: cd go && go mod download
-      - name: Run tests and vet
+      - name: Validate release identity
+        id: metadata
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            args+=(--tag "${GITHUB_REF_NAME}")
+          fi
+          VERSION="$(python3 .github/scripts/release_metadata.py "${args[@]}")"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+      - name: Download modules
+        working-directory: go
+        run: go mod download
+      - name: Offline tests, race and vet
         run: |
           make test vet
           cd go && GOPROXY=off GOSUMDB=off go test -race -count=1 ./...
-      - name: Build and smoke test
-        run: make package
+      - name: Default native build and package
+        run: GOPROXY=off GOSUMDB=off make package
 
-  package:
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
     needs: test
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            goos: linux
+          - goos: linux
             goarch: amd64
-          - os: ubuntu-24.04-arm
-            goos: linux
+            runner: ubuntu-24.04
+            ext: so
+          - goos: linux
             goarch: arm64
-          - os: macos-15-intel
-            goos: darwin
+            runner: ubuntu-24.04-arm
+            ext: so
+          - goos: darwin
             goarch: amd64
-          - os: macos-14
-            goos: darwin
+            runner: macos-15-intel
+            ext: dylib
+          - goos: darwin
             goarch: arm64
-          - os: windows-latest
-            goos: windows
+            runner: macos-15
+            ext: dylib
+          - goos: windows
             goarch: amd64
-          - os: windows-11-arm
-            goos: windows
+            runner: ubuntu-24.04
+            ext: dll
+            zig_target: x86_64-windows-gnu
+          - goos: windows
             goarch: arm64
-    runs-on: ${{ matrix.os }}
+            runner: ubuntu-24.04
+            ext: dll
+            zig_target: aarch64-windows-gnu
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
-      - name: Download Go modules
-        shell: bash
-        run: cd go && go mod download
-      - name: Build and package
-        shell: bash
+      - name: Resolve release metadata
+        run: |
+          set -euo pipefail
+          args=(--version "${VERSION}")
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            args+=(--tag "${GITHUB_REF_NAME}")
+          fi
+          python3 .github/scripts/release_metadata.py "${args[@]}"
+          echo "ARCHIVE_NAME=${PLUGIN_ID}_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}.zip" >> "${GITHUB_ENV}"
+      - name: Install Zig for Windows builds
+        if: matrix.goos == 'windows'
+        run: |
+          set -euo pipefail
+          zig_archive="${RUNNER_TEMP}/zig-0.15.2.tar.xz"
+          curl -fsSL "https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz" -o "${zig_archive}"
+          mkdir -p "${RUNNER_TEMP}/zig"
+          tar -xJf "${zig_archive}" -C "${RUNNER_TEMP}/zig" --strip-components=1
+          echo "${RUNNER_TEMP}/zig" >> "${GITHUB_PATH}"
+      - name: Configure Windows C compiler
+        if: matrix.goos == 'windows'
+        run: |
+          set -euo pipefail
+          wrapper="${RUNNER_TEMP}/zigcc/${{ matrix.goarch }}-w64-mingw32-gcc"
+          mkdir -p "$(dirname "${wrapper}")"
+          cat > "${wrapper}" <<EOF
+          #!/bin/sh
+          exec zig cc -target ${{ matrix.zig_target }} "\$@"
+          EOF
+          chmod +x "${wrapper}"
+          echo "CC=${wrapper}" >> "${GITHUB_ENV}"
+      - name: Download modules
+        working-directory: go
+        run: go mod download
+      - name: Build shared library
+        working-directory: go
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-        run: make package
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          CGO_ENABLED=1 GOPROXY=off GOSUMDB=off go build -trimpath -buildmode=c-shared \
+            -ldflags "-s -w -X main.pluginVersion=${VERSION}" \
+            -o "../dist/${PLUGIN_ID}.${{ matrix.ext }}" .
+          rm -f "../dist/${PLUGIN_ID}.h"
+      - name: Native ABI smoke test
+        if: matrix.goos != 'windows'
+        run: python3 .github/scripts/smoke-native.py --library "dist/${PLUGIN_ID}.${{ matrix.ext }}" --version "${VERSION}"
+      - name: Package plugin
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/package-release.py \
+            --library "dist/${PLUGIN_ID}.${{ matrix.ext }}" \
+            --archive "${ARCHIVE_NAME}" \
+            --checksum "${ARCHIVE_NAME}.sha256" \
+            --descriptor "${PLUGIN_ID}.omc.json" \
+            --version "${VERSION}"
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: ${{ env.ARCHIVE_NAME }}
           path: |
-            build/*.zip
-            build/*.sha256
-            build/*.omc.json
+            ${{ env.ARCHIVE_NAME }}
+            ${{ env.ARCHIVE_NAME }}.sha256
+          if-no-files-found: error
+      - name: Upload public plugin declaration
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-declaration
+          path: |
+            ${{ env.PLUGIN_ID }}.omc.json
+            ${{ env.PLUGIN_ID }}.omc.json.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify release assets
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 .github/scripts/release_metadata.py --tag "${GITHUB_REF_NAME}")"
+          python3 -c "
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, '.github/scripts')
+          from release_metadata import read_metadata, verify_distribution
+          v, raw = read_metadata(tag='${GITHUB_REF_NAME}')
+          verify_distribution(Path('dist'), raw, v)
+          print('verified all 6 platform archives + omc.json for', v)
+          "
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/* \
+              --title "OMC QwenWork OAuth ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
