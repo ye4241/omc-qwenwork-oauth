@@ -1,0 +1,11 @@
+build/
+*.dylib
+*.so
+*.dll
+*.h
+*.zip
+*.sha256
+.env
+__pycache__/
+*.pyc
+.DS_Store
