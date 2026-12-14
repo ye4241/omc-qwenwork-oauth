@@ -49,6 +49,10 @@ plugins:
 
 请参阅 [CONTRIBUTING.md](CONTRIBUTING.md) 了解测试、构建与发布流程，参阅 [AGENTS.md](AGENTS.md) 了解仓库约定。
 
+## 致谢
+
+感谢 [magpie-community/plugins](https://github.com/magpie-community/plugins/tree/main/packages/qoder) 的贡献者。本插件在刷新令牌时保留团队身份、按账号动态获取模型列表和处理 Kimi 工具调用方面，参考了该项目的千问办公实现。
+
 ## 许可
 
 [MIT](LICENSE)。第三方许可声明见 [NOTICE.md](NOTICE.md)。

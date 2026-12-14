@@ -49,6 +49,10 @@ You can import an existing `qwenwork-*.json` OAuth credential file directly in y
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development, tests and builds, and [AGENTS.md](AGENTS.md) for repository conventions.
 
+## Acknowledgments
+
+Thanks to the [magpie-community/plugins](https://github.com/magpie-community/plugins/tree/main/packages/qoder) contributors. Their QwenWork implementation served as the reference for preserving team identity during token refresh, discovering models per account, and handling Kimi tool calls.
+
 ## License
 
 [MIT](LICENSE). Third-party notices: [NOTICE.md](NOTICE.md).
