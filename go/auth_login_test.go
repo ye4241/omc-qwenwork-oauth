@@ -168,14 +168,30 @@ func TestParseAuthExpiredSchedulesImmediateRefresh(t *testing.T) {
 	s := newTestService(t, nil)
 	s.Now = func() time.Time { return fixedNow }
 
-	// Expired token must schedule immediate refresh (not +50m).
-	expiredRaw := []byte(`{"type":"qwenwork","uid":"u1","token":"tok_old","refresh_token":"ref_1","expires_at":"2026-12-18T07:00:00Z"}`)
+	// Expired token must schedule immediate refresh (not +50m) and expose CPA auto-refresh metadata.
+	expiredRaw := []byte(`{"type":"qwenwork","uid":"u1","token":"tok_old","refresh_token":"ref_1","expires_at":"2026-12-18T07:00:00Z","updated_at":"2026-12-11T07:00:00Z"}`)
 	res, err := s.parseAuth(pluginapi.AuthParseRequest{RawJSON: expiredRaw})
 	if err != nil || !res.Handled {
 		t.Fatalf("parseAuth failed: %+v err=%v", res, err)
 	}
 	if !res.Auth.NextRefreshAfter.Equal(fixedNow) {
 		t.Fatalf("NextRefreshAfter for expired token = %v, want immediate %v", res.Auth.NextRefreshAfter, fixedNow)
+	}
+	if res.Auth.Metadata["refresh_interval_seconds"] != refreshLeadSeconds ||
+		res.Auth.Attributes["refresh_interval_seconds"] != "600" ||
+		res.Auth.Metadata["expires_at"] != "2026-12-18T07:00:00Z" ||
+		res.Auth.Metadata["last_refresh"] != "2026-12-11T07:00:00Z" {
+		t.Fatalf("missing CPA auto-refresh metadata: attrs=%+v meta=%+v", res.Auth.Attributes, res.Auth.Metadata)
+	}
+
+	// Local credential must not advertise refresh_interval_seconds.
+	localRaw := []byte(`{"type":"qwenwork","auth_kind":"local","auth_dir":"C:\\QwenWorkCN"}`)
+	localRes, err := s.parseAuth(pluginapi.AuthParseRequest{RawJSON: localRaw})
+	if err != nil || !localRes.Handled {
+		t.Fatalf("local parseAuth failed: %+v err=%v", localRes, err)
+	}
+	if _, has := localRes.Auth.Metadata["refresh_interval_seconds"]; has {
+		t.Fatalf("local auth must not set refresh_interval_seconds: %+v", localRes.Auth.Metadata)
 	}
 
 	// Token within 10-minute lead window must also schedule immediate refresh.

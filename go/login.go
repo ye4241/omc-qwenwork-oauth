@@ -226,22 +226,14 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 		return pluginapi.AuthLoginPollResponse{}, fault("internal_error", "qwenwork: failed to encode credential", http.StatusInternalServerError)
 	}
 	next := nextRefreshAt(doc.ExpiresAt, now)
-	meta := map[string]any{
-		"type":      providerID,
-		"auth_kind": "oauth",
-		"uid":       identity.UID,
-		"label":     label,
-	}
-	if identity.OrgName != "" {
-		meta["org"] = identity.OrgName
-	}
+	attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, identity.OrgName)
 	auth := pluginapi.AuthData{
 		Provider:         providerID,
 		ID:               fileName,
 		FileName:         fileName,
 		Label:            label,
 		StorageJSON:      storage,
-		Attributes:       map[string]string{"auth_provider": providerID, "auth_kind": "oauth"},
+		Attributes:       attrs,
 		Metadata:         meta,
 		NextRefreshAfter: next,
 	}
@@ -455,14 +447,16 @@ func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID strin
 		doc.UpdatedAt = now.UTC().Format(time.RFC3339)
 		rawStorage, _ := json.Marshal(doc)
 		next := nextRefreshAfterRenewal(doc.ExpiresAt, now)
+		label := firstNonEmpty(doc.Label, doc.DisplayName, providerName)
+		attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, "")
 		auth := pluginapi.AuthData{
 			Provider:         providerID,
 			ID:               req.AuthID,
-			Label:            firstNonEmpty(doc.Label, doc.DisplayName, providerName),
+			Label:            label,
 			Disabled:         doc.Disabled,
 			StorageJSON:      rawStorage,
-			Attributes:       map[string]string{"auth_provider": providerID, "auth_kind": "oauth"},
-			Metadata:         map[string]any{"type": providerID, "auth_kind": "oauth", "uid": doc.UID, "note": doc.Note},
+			Attributes:       attrs,
+			Metadata:         meta,
 			NextRefreshAfter: next,
 		}
 		return pluginapi.AuthRefreshResponse{Auth: auth, NextRefreshAfter: next}, nil
@@ -540,14 +534,16 @@ func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID strin
 
 	rawStorage, _ := json.Marshal(doc)
 	next := nextRefreshAfterRenewal(doc.ExpiresAt, now)
+	label := firstNonEmpty(doc.Label, doc.DisplayName, providerName)
+	attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, "")
 	auth := pluginapi.AuthData{
 		Provider:         providerID,
 		ID:               req.AuthID,
-		Label:            firstNonEmpty(doc.Label, doc.DisplayName, providerName),
+		Label:            label,
 		Disabled:         doc.Disabled,
 		StorageJSON:      rawStorage,
-		Attributes:       map[string]string{"auth_provider": providerID, "auth_kind": "oauth"},
-		Metadata:         map[string]any{"type": providerID, "auth_kind": "oauth", "uid": doc.UID, "note": doc.Note},
+		Attributes:       attrs,
+		Metadata:         meta,
 		NextRefreshAfter: next,
 	}
 	return pluginapi.AuthRefreshResponse{Auth: auth, NextRefreshAfter: next}, nil

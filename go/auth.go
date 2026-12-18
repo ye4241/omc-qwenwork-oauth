@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	defaultOrigin  = "https://gateway.qwenwork.cn"
-	oauthClientID  = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
-	oauthRedirect  = "qwenwork-cn://"
-	clientVersion  = "1.2.1"
-	releaseVersion = "1.2.1-26092107"
-	clientBuild    = "26092107"
+	defaultOrigin          = "https://gateway.qwenwork.cn"
+	oauthClientID          = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
+	oauthRedirect          = "qwenwork-cn://"
+	clientVersion          = "1.2.1"
+	releaseVersion         = "1.2.1-26092107"
+	clientBuild            = "26092107"
+	refreshLeadSeconds     = 600 // 10 minutes; enables CPA's auto-refresh loop for plugin providers
 )
 
 // CredentialFile is the on-disk JSON shape stored in CPA/OMC auth files and accepted on import.
@@ -151,6 +152,7 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 		next = s.now().Add(24 * time.Hour)
 	}
 
+	attrs, meta := buildAuthAttributesAndMetadata(doc, kind, label, "")
 	auth := pluginapi.AuthData{
 		Provider:         providerID,
 		ID:               id,
@@ -158,11 +160,44 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 		Label:            label,
 		Disabled:         doc.Disabled,
 		StorageJSON:      r.RawJSON,
-		Attributes:       map[string]string{"auth_provider": providerID, "auth_kind": kind},
-		Metadata:         map[string]any{"type": providerID, "auth_kind": kind, "uid": doc.UID, "label": label, "note": doc.Note},
+		Attributes:       attrs,
+		Metadata:         meta,
 		NextRefreshAfter: next,
 	}
 	return pluginapi.AuthParseResponse{Handled: true, Auth: auth}, nil
+}
+
+// buildAuthAttributesAndMetadata populates the scheduling metadata keys that CLIProxyAPI's
+// auto_refresh_loop reads (refresh_interval_seconds, expires_at, last_refresh) so plugin
+// OAuth credentials are refreshed proactively without relying on built-in provider leads.
+func buildAuthAttributesAndMetadata(doc CredentialFile, kind, label, orgName string) (map[string]string, map[string]any) {
+	attrs := map[string]string{
+		"auth_provider": providerID,
+		"auth_kind":     kind,
+	}
+	meta := map[string]any{
+		"type":      providerID,
+		"auth_kind": kind,
+		"uid":       doc.UID,
+		"label":     label,
+	}
+	if doc.Note != "" {
+		meta["note"] = doc.Note
+	}
+	if orgName != "" {
+		meta["org"] = orgName
+	}
+	if kind == "oauth" && strings.TrimSpace(doc.RefreshToken) != "" {
+		attrs["refresh_interval_seconds"] = "600"
+		meta["refresh_interval_seconds"] = refreshLeadSeconds
+		if exp := strings.TrimSpace(doc.ExpiresAt); exp != "" {
+			meta["expires_at"] = exp
+		}
+		if updated := strings.TrimSpace(doc.UpdatedAt); updated != "" {
+			meta["last_refresh"] = updated
+		}
+	}
+	return attrs, meta
 }
 
 func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
