@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,9 +21,9 @@ const (
 	defaultOrigin  = "https://gateway.qwenwork.cn"
 	oauthClientID  = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
 	oauthRedirect  = "qwenwork-cn://"
-	clientVersion  = "2.1.0"
-	releaseVersion = "2.1.0-26111906"
-	clientBuild    = "26111906"
+	clientVersion  = "1.2.1"
+	releaseVersion = "1.2.1-26092107"
+	clientBuild    = "26092107"
 )
 
 // CredentialFile is the on-disk JSON shape stored in CPA/OMC auth files and accepted on import.
@@ -212,6 +213,15 @@ func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
 		}
 	}
 
+	if kind == "oauth" && refresh != "" {
+		if prior, ok := s.lookupSpent(refresh, s.now()); ok && prior.token != "" {
+			token = prior.token
+			if prior.refreshToken != "" {
+				refresh = prior.refreshToken
+			}
+		}
+	}
+
 	if !safeToken(token) {
 		return ResolvedCredential{}, fault("invalid_auth", "qwenwork: invalid access token", http.StatusUnauthorized)
 	}
@@ -304,16 +314,34 @@ func (p HostPolicy) validate(ctx context.Context, rawURL string, suffixes []stri
 	return "https://" + host + cleanPath, nil
 }
 
+func clientPlatform() string {
+	if runtime.GOOS == "windows" {
+		return "win32"
+	}
+	return runtime.GOOS
+}
+
+func clientArch() string {
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x64"
+	case "386":
+		return "ia32"
+	default:
+		return runtime.GOARCH
+	}
+}
+
 func clientHeaders() http.Header {
 	h := http.Header{}
 	h.Set("X-QwenWork-Version", clientVersion)
 	h.Set("X-QwenWork-Release-Version", releaseVersion)
 	h.Set("X-QwenWork-Build", clientBuild)
-	h.Set("X-QwenWork-Platform", "win")
-	h.Set("X-QwenWork-Arch", "x64")
+	h.Set("X-QwenWork-Platform", clientPlatform())
+	h.Set("X-QwenWork-Arch", clientArch())
 	h.Set("X-QwenWork-Channel", "stable")
 	h.Set("X-Request-Id", newUUID())
-	h.Set("User-Agent", "QwenWork/"+clientVersion)
+	h.Set("User-Agent", "qoderwork/"+clientVersion)
 	return h
 }
 

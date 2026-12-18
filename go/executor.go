@@ -325,7 +325,8 @@ func retryAfterSeconds(h http.Header, now time.Time) int {
 }
 
 func isKimiModel(model string) bool {
-	return strings.Contains(strings.ToLower(model), "kimi")
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return strings.HasPrefix(lower, "kmodel") || strings.Contains(lower, "kimi")
 }
 
 // padKimiToolCallContent fills empty assistant content on tool_calls turns with a single space,

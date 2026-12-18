@@ -21,42 +21,119 @@ var (
 	baselineMu sync.Mutex
 )
 
+type accountContextData struct {
+	User struct {
+		IsBiz      *bool `json:"is_biz"`
+		IsBizCamel *bool `json:"isBiz"`
+	} `json:"user"`
+	Plan struct {
+		Name            string  `json:"name"`
+		UserType        string  `json:"user_type"`
+		IsPersonal      bool    `json:"is_personal_version"`
+		NextRefreshDate *string `json:"next_refresh_date"`
+		NextDueDate     *string `json:"next_due_date"`
+	} `json:"plan"`
+	Quota struct {
+		Remaining            *float64 `json:"remaining"`
+		Total                *float64 `json:"total"`
+		Used                 *float64 `json:"used"`
+		Exceeded             bool     `json:"exceeded"`
+		IsQuotaExceeded      bool     `json:"is_quota_exceeded"`
+		IsQuotaExceededCamel bool     `json:"isQuotaExceeded"`
+	} `json:"quota"`
+}
+
 type accountContextResponse struct {
-	Data struct {
-		Plan struct {
-			Name            string  `json:"name"`
-			UserType        string  `json:"user_type"`
-			IsPersonal      bool    `json:"is_personal_version"`
-			NextRefreshDate *string `json:"next_refresh_date"`
-			NextDueDate     *string `json:"next_due_date"`
-		} `json:"plan"`
-		Quota struct {
-			Remaining *float64 `json:"remaining"`
-			Total     *float64 `json:"total"`
-			Used      *float64 `json:"used"`
-			Exceeded  bool     `json:"exceeded"`
-		} `json:"quota"`
-	} `json:"data"`
+	Data accountContextData `json:"data"`
+}
+
+func (a *accountContextResponse) UnmarshalJSON(raw []byte) error {
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if len(env.Data) > 0 && env.Data[0] == '{' {
+		return json.Unmarshal(env.Data, &a.Data)
+	}
+	return json.Unmarshal(raw, &a.Data)
+}
+
+func (a accountContextResponse) isBiz() bool {
+	if a.Data.User.IsBiz != nil {
+		return *a.Data.User.IsBiz
+	}
+	if a.Data.User.IsBizCamel != nil {
+		return *a.Data.User.IsBizCamel
+	}
+	return false
+}
+
+func (a accountContextResponse) isExceeded() bool {
+	q := a.Data.Quota
+	return q.Exceeded || q.IsQuotaExceeded || q.IsQuotaExceededCamel
 }
 
 type walletBalance struct {
-	TotalBalance *float64 `json:"total_balance"`
+	TotalBalance      *float64 `json:"total_balance"`
+	TotalBalanceCamel *float64 `json:"totalBalance"`
+}
+
+func (b walletBalance) balancePtr() *float64 {
+	if b.TotalBalance != nil {
+		return b.TotalBalance
+	}
+	return b.TotalBalanceCamel
 }
 
 type activeWallet struct {
-	Balance *float64 `json:"balance"`
-	ValidTo string   `json:"valid_to"`
+	Balance      *float64 `json:"balance"`
+	ValidTo      string   `json:"valid_to"`
+	ValidToCamel string   `json:"validTo"`
+}
+
+func (w activeWallet) validTo() string {
+	if strings.TrimSpace(w.ValidTo) != "" {
+		return w.ValidTo
+	}
+	return w.ValidToCamel
+}
+
+type activeWalletsGroup struct {
+	Wallets []activeWallet `json:"wallets"`
+}
+
+type walletsData struct {
+	ActiveWallets      activeWalletsGroup `json:"active_wallets"`
+	ActiveWalletsCamel activeWalletsGroup `json:"activeWallets"`
+	DailyCredits       walletBalance      `json:"daily_credits"`
+	LongtermCredits    walletBalance      `json:"longterm_credits"`
+	MonthlyCredits     walletBalance      `json:"monthly_credits"`
+}
+
+func (d walletsData) wallets() []activeWallet {
+	if len(d.ActiveWallets.Wallets) > 0 {
+		return d.ActiveWallets.Wallets
+	}
+	return d.ActiveWalletsCamel.Wallets
 }
 
 type walletsResponse struct {
-	Data struct {
-		ActiveWallets struct {
-			Wallets []activeWallet `json:"wallets"`
-		} `json:"active_wallets"`
-		DailyCredits    walletBalance `json:"daily_credits"`
-		LongtermCredits walletBalance `json:"longterm_credits"`
-		MonthlyCredits  walletBalance `json:"monthly_credits"`
-	} `json:"data"`
+	Data walletsData `json:"data"`
+}
+
+func (w *walletsResponse) UnmarshalJSON(raw []byte) error {
+	var env struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return err
+	}
+	if len(env.Data) > 0 && env.Data[0] == '{' {
+		return json.Unmarshal(env.Data, &w.Data)
+	}
+	return json.Unmarshal(raw, &w.Data)
 }
 
 type baselineFile struct {
@@ -96,7 +173,10 @@ func (s *Service) fetchQuota(req pluginapi.QuotaFetchRequest, callbackID string)
 	}
 
 	var wallets walletsResponse
-	walletsOK := s.fetchQuotaJSON(callbackID, cred, cred.Origin+"/api/v1/adapter/user/wallets", &wallets) == nil
+	walletsOK := false
+	if !acct.isBiz() {
+		walletsOK = s.fetchQuotaJSON(callbackID, cred, cred.Origin+"/api/v1/adapter/user/wallets", &wallets) == nil
+	}
 
 	now := s.now()
 	planName := strings.TrimSpace(acct.Data.Plan.Name)
@@ -127,7 +207,8 @@ func (s *Service) fetchQuota(req pluginapi.QuotaFetchRequest, callbackID string)
 }
 
 func hasPositiveBalance(b walletBalance) bool {
-	return b.TotalBalance != nil && !math.IsNaN(*b.TotalBalance) && !math.IsInf(*b.TotalBalance, 0) && *b.TotalBalance > 0
+	bal := b.balancePtr()
+	return bal != nil && !math.IsNaN(*bal) && !math.IsInf(*bal, 0) && *bal > 0
 }
 
 func hasEnterprisePool(acct accountContextResponse, wallets walletsResponse, walletsOK bool) bool {
@@ -151,22 +232,27 @@ func buildEnterpriseQuotaGroups(acct accountContextResponse, wallets walletsResp
 	remaining := math.Max(0, *acct.Data.Quota.Remaining)
 	total := *acct.Data.Quota.Total
 	frac := safeFraction(remaining, total)
-	if acct.Data.Quota.Exceeded {
+	if acct.isExceeded() {
 		frac = 0
 	}
-	isTeam := !acct.Data.Plan.IsPersonal || strings.EqualFold(acct.Data.Plan.UserType, "enterprise")
+	usedVal := acct.Data.Quota.Used
+	if usedVal == nil && total >= remaining {
+		computed := total - remaining
+		usedVal = &computed
+	}
+	isTeam := acct.isBiz() || !acct.Data.Plan.IsPersonal || strings.EqualFold(acct.Data.Plan.UserType, "enterprise")
 	var parts []string
 	if isTeam {
 		parts = append(parts, fmt.Sprintf("Team %s left", formatCredits(remaining)))
 		parts = append(parts, fmt.Sprintf("Total %s", formatCredits(total)))
-		if used := acct.Data.Quota.Used; used != nil && !math.IsNaN(*used) && !math.IsInf(*used, 0) && *used >= 0 {
-			parts = append(parts, fmt.Sprintf("Self %s used", formatCredits(*used)))
+		if usedVal != nil && !math.IsNaN(*usedVal) && !math.IsInf(*usedVal, 0) && *usedVal >= 0 {
+			parts = append(parts, fmt.Sprintf("Self %s used", formatCredits(*usedVal)))
 		}
 	} else {
 		parts = append(parts, fmt.Sprintf("%s left", formatCredits(remaining)))
 		parts = append(parts, fmt.Sprintf("Total %s", formatCredits(total)))
-		if used := acct.Data.Quota.Used; used != nil && !math.IsNaN(*used) && !math.IsInf(*used, 0) && *used >= 0 {
-			parts = append(parts, fmt.Sprintf("%s used", formatCredits(*used)))
+		if usedVal != nil && !math.IsNaN(*usedVal) && !math.IsInf(*usedVal, 0) && *usedVal >= 0 {
+			parts = append(parts, fmt.Sprintf("%s used", formatCredits(*usedVal)))
 		}
 	}
 	desc := strings.Join(parts, " · ")
@@ -200,9 +286,9 @@ func fallbackQuotaSummary(acct accountContextResponse) []pluginapi.QuotaMetric {
 }
 
 func (s *Service) buildWalletQuotaGroups(authID string, acct accountContextResponse, wallets walletsResponse, now time.Time) []pluginapi.QuotaGroup {
-	monthlyBal := wallets.Data.MonthlyCredits.TotalBalance
-	otherBal := wallets.Data.LongtermCredits.TotalBalance
-	dailyBal := wallets.Data.DailyCredits.TotalBalance
+	monthlyBal := wallets.Data.MonthlyCredits.balancePtr()
+	otherBal := wallets.Data.LongtermCredits.balancePtr()
+	dailyBal := wallets.Data.DailyCredits.balancePtr()
 
 	if monthlyBal == nil && otherBal == nil && (dailyBal == nil || *dailyBal <= 0) {
 		return nil
@@ -323,7 +409,7 @@ func parseQuotaTime(raw string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
 	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t, true
 	}
 	if t, err := time.ParseInLocation("2006-01-02", s, cstZone); err == nil {
@@ -332,15 +418,41 @@ func parseQuotaTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func resolveMatchingWalletReset(balance float64, wallets walletsResponse, now time.Time) string {
-	var matched time.Time
-	for _, w := range wallets.Data.ActiveWallets.Wallets {
-		t, ok := parseQuotaTime(w.ValidTo)
+type walletExpiryBatch struct {
+	at      time.Time
+	balance float64
+}
+
+func aggregateLiveWalletBatches(wallets walletsResponse, now time.Time) []walletExpiryBatch {
+	var batches []walletExpiryBatch
+	for _, w := range wallets.Data.wallets() {
+		if w.Balance == nil || math.IsNaN(*w.Balance) || math.IsInf(*w.Balance, 0) || *w.Balance <= 0 {
+			continue
+		}
+		t, ok := parseQuotaTime(w.validTo())
 		if !ok || !t.After(now.Add(-time.Minute)) {
 			continue
 		}
-		if w.Balance != nil && math.Abs(*w.Balance-balance) < 0.01 && (matched.IsZero() || t.Before(matched)) {
-			matched = t
+		merged := false
+		for i := range batches {
+			if batches[i].at.Equal(t) {
+				batches[i].balance += *w.Balance
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			batches = append(batches, walletExpiryBatch{at: t, balance: *w.Balance})
+		}
+	}
+	return batches
+}
+
+func resolveMatchingWalletReset(balance float64, wallets walletsResponse, now time.Time) string {
+	var matched time.Time
+	for _, b := range aggregateLiveWalletBatches(wallets, now) {
+		if math.Abs(b.balance-balance) < 0.01 && (matched.IsZero() || b.at.Before(matched)) {
+			matched = b.at
 		}
 	}
 	if matched.IsZero() {
@@ -352,22 +464,18 @@ func resolveMatchingWalletReset(balance float64, wallets walletsResponse, now ti
 func resolveMonthlyResetTime(acct accountContextResponse, wallets walletsResponse, now time.Time) string {
 	nowCST := now.In(cstZone)
 	monthlyBal := 0.0
-	if wallets.Data.MonthlyCredits.TotalBalance != nil {
-		monthlyBal = *wallets.Data.MonthlyCredits.TotalBalance
+	if ptr := wallets.Data.MonthlyCredits.balancePtr(); ptr != nil {
+		monthlyBal = *ptr
 	}
 
 	var matched time.Time
 	var earliest time.Time
-	for _, w := range wallets.Data.ActiveWallets.Wallets {
-		t, ok := parseQuotaTime(w.ValidTo)
-		if !ok || !t.After(nowCST.Add(-time.Minute)) {
-			continue
+	for _, b := range aggregateLiveWalletBatches(wallets, nowCST) {
+		if math.Abs(b.balance-monthlyBal) < 0.01 && (matched.IsZero() || b.at.Before(matched)) {
+			matched = b.at
 		}
-		if w.Balance != nil && math.Abs(*w.Balance-monthlyBal) < 0.01 && (matched.IsZero() || t.Before(matched)) {
-			matched = t
-		}
-		if earliest.IsZero() || t.Before(earliest) {
-			earliest = t
+		if earliest.IsZero() || b.at.Before(earliest) {
+			earliest = b.at
 		}
 	}
 	if !matched.IsZero() {

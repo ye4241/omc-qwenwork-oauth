@@ -88,6 +88,8 @@ type Service struct {
 	logins      map[string]*loginSession
 	sessions    map[string]*sessionTicket
 	modelCaches map[string]cachedModelCatalog
+	refreshMu   sync.Mutex
+	spent       map[string]spentRefresh
 	hostDir     string
 }
 
@@ -102,6 +104,7 @@ func newService() *Service {
 		logins:      map[string]*loginSession{},
 		sessions:    map[string]*sessionTicket{},
 		modelCaches: map[string]cachedModelCatalog{},
+		spent:       map[string]spentRefresh{},
 	}
 }
 
@@ -142,6 +145,7 @@ func (s *Service) Shutdown() {
 	s.logins = map[string]*loginSession{}
 	s.sessions = map[string]*sessionTicket{}
 	s.modelCaches = map[string]cachedModelCatalog{}
+	s.spent = map[string]spentRefresh{}
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()

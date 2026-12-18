@@ -192,25 +192,27 @@ func TestExecutorStreamSSE(t *testing.T) {
 
 func TestKimiToolCallEmptyContentPadding(t *testing.T) {
 	s := newTestService(t, nil)
-	req := executorRPCRequest{
-		ExecutorRequest: pluginapi.ExecutorRequest{
-			Model:       "qwenwork/kimi-k3.1-pro",
-			Format:      "openai",
-			Payload:     []byte(`{"model":"qwenwork/kimi-k3.1-pro","messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"ping","arguments":"{}"}}]}]}`),
-			StorageJSON: []byte(`{"type":"qwenwork","token":"tok_kimi"}`),
-		},
-	}
-	_, _, encoded, err := s.prepareExecution(req, false)
-	if err != nil {
-		t.Fatalf("prepareExecution failed: %v", err)
-	}
-	var out struct {
-		Messages []struct {
-			Content string `json:"content"`
-		} `json:"messages"`
-	}
-	if err := json.Unmarshal(encoded, &out); err != nil || len(out.Messages) != 1 || out.Messages[0].Content != " " {
-		t.Fatalf("expected single-space content padding for kimi tool_calls, got %s", string(encoded))
+	for _, model := range []string{"qwenwork/kimi-k3.1-pro", "kmodel-v1"} {
+		req := executorRPCRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:       model,
+				Format:      "openai",
+				Payload:     []byte(`{"model":"` + model + `","messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"ping","arguments":"{}"}}]}]}`),
+				StorageJSON: []byte(`{"type":"qwenwork","token":"tok_kimi"}`),
+			},
+		}
+		_, _, encoded, err := s.prepareExecution(req, false)
+		if err != nil {
+			t.Fatalf("prepareExecution(%s) failed: %v", model, err)
+		}
+		var out struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(encoded, &out); err != nil || len(out.Messages) != 1 || out.Messages[0].Content != " " {
+			t.Fatalf("expected single-space content padding for %s tool_calls, got %s", model, string(encoded))
+		}
 	}
 }
 

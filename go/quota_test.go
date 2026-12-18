@@ -159,3 +159,73 @@ func TestQuotaFetchAuthErrorAndConcurrentBaseline(t *testing.T) {
 		t.Fatalf("expected peak 160, got %v", peaks.monthly)
 	}
 }
+
+func TestQuotaFetchBizSkipsWalletsAndBareCamelCaseWallets(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC)
+
+	t.Run("biz account skips wallets endpoint and derives used from total-remaining", func(t *testing.T) {
+		walletsCalled := false
+		s := newTestService(t, func(_ string, payload any) (json.RawMessage, error) {
+			b, _ := json.Marshal(payload)
+			var wrap struct {
+				Request pluginapi.HTTPRequest `json:"request"`
+			}
+			_ = json.Unmarshal(b, &wrap)
+			if strings.Contains(wrap.Request.URL, "/wallets") {
+				walletsCalled = true
+				return json.Marshal(pluginapi.HTTPResponse{StatusCode: http.StatusNotFound})
+			}
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"data":{"user":{"id":"u1","is_biz":true},"plan":{"name":"Team"},"quota":{"total":100,"remaining":60}}}`),
+			})
+		})
+		s.Now = func() time.Time { return fixedNow }
+		storage, _ := json.Marshal(CredentialFile{Type: providerID, Token: "tok_biz"})
+		res, err := s.fetchQuota(pluginapi.QuotaFetchRequest{AuthID: "biz1", StorageJSON: storage}, "cb-biz")
+		if err != nil {
+			t.Fatalf("fetchQuota failed: %v", err)
+		}
+		if walletsCalled {
+			t.Fatalf("biz account should not call /wallets")
+		}
+		if len(res.Groups) != 1 || len(res.Groups[0].Buckets) != 1 {
+			t.Fatalf("unexpected groups: %+v", res.Groups)
+		}
+		if want := "Team 60 left · Total 100 · Self 40 used"; res.Groups[0].Buckets[0].Description != want {
+			t.Fatalf("description = %q, want %q", res.Groups[0].Buckets[0].Description, want)
+		}
+	})
+
+	t.Run("bare unwrapped responses with camelCase fields and merged same-timestamp wallets", func(t *testing.T) {
+		s := newTestService(t, func(_ string, payload any) (json.RawMessage, error) {
+			b, _ := json.Marshal(payload)
+			var wrap struct {
+				Request pluginapi.HTTPRequest `json:"request"`
+			}
+			_ = json.Unmarshal(b, &wrap)
+			if strings.Contains(wrap.Request.URL, "/account-context") {
+				return json.Marshal(pluginapi.HTTPResponse{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"user":{"id":"u2"},"plan":{"name":"Free","is_personal_version":true},"quota":{"remaining":110,"total":null}}`),
+				})
+			}
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"activeWallets":{"wallets":[{"balance":60,"validTo":"2026-12-31T23:59:59+08:00"},{"balance":50,"validTo":"2026-12-31T23:59:59+08:00"}]},"monthly_credits":{"totalBalance":110}}`),
+			})
+		})
+		s.Now = func() time.Time { return fixedNow }
+		storage, _ := json.Marshal(CredentialFile{Type: providerID, Token: "tok_bare"})
+		res, err := s.fetchQuota(pluginapi.QuotaFetchRequest{AuthID: "bare1", StorageJSON: storage}, "cb-bare")
+		if err != nil {
+			t.Fatalf("fetchQuota failed: %v", err)
+		}
+		if len(res.Groups) != 1 || len(res.Groups[0].Buckets) != 1 {
+			t.Fatalf("unexpected groups: %+v", res.Groups)
+		}
+		if res.Groups[0].Buckets[0].ResetTime != "2026-12-31T15:59:59Z" {
+			t.Fatalf("ResetTime = %q, want 2026-12-31T15:59:59Z", res.Groups[0].Buckets[0].ResetTime)
+		}
+	})
+}
