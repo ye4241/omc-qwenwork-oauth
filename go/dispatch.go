@@ -17,7 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var pluginVersion = "0.2.107"
+var pluginVersion = "0.2.108"
 
 // PluginConfig holds user-supplied YAML configuration for the plugin.
 type PluginConfig struct {
