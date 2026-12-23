@@ -109,7 +109,7 @@ func (s *Service) prepareExecution(req executorRPCRequest, stream bool) (Resolve
 		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: failed to encode request payload", http.StatusBadRequest)
 	}
 
-	cred, err := s.resolveCredential(req.StorageJSON)
+	cred, err := s.resolveCredential(req.StorageJSON, req.AuthProvider)
 	if err != nil {
 		return ResolvedCredential{}, "", nil, err
 	}

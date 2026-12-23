@@ -267,12 +267,111 @@ func TestDynamicModelDiscoveryAndFallback(t *testing.T) {
 		t.Fatalf("expected 1 upstream model list call (cached), got %d", calls)
 	}
 
-	// Upstream 503 on a fresh credential falls back to static 14-model catalog
+	// Upstream 503 on a fresh credential falls back to static 15-model catalog
 	status = http.StatusServiceUnavailable
 	fallbackRes, err := s.modelsForAuth(pluginapi.AuthModelRequest{
 		StorageJSON: []byte(`{"type":"qwenwork","token":"tok_503","uid":"u2","machine_id":"m2"}`),
 	}, "cb-models-503")
 	if err != nil || len(fallbackRes.Models) != len(staticModelDefs) {
 		t.Fatalf("expected fallback to %d static models, got %d err=%v", len(staticModelDefs), len(fallbackRes.Models), err)
+	}
+}
+
+func TestQwenWorkIntlModelsAndExecute(t *testing.T) {
+	status := http.StatusOK
+	var seenURLs []string
+	s := newTestService(t, func(method string, payload any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostHTTPDo {
+			t.Fatalf("unexpected method %s", method)
+		}
+		b, _ := json.Marshal(payload)
+		var wrap struct {
+			Request pluginapi.HTTPRequest `json:"request"`
+		}
+		_ = json.Unmarshal(b, &wrap)
+		seenURLs = append(seenURLs, wrap.Request.URL)
+		if strings.Contains(wrap.Request.URL, "qwenwork.cn") {
+			t.Fatalf("intl call leaked to CN host: %s", wrap.Request.URL)
+		}
+		switch {
+		case strings.Contains(wrap.Request.URL, "/algo/api/v2/model/list?Encode=1"):
+			if !strings.HasPrefix(wrap.Request.Headers.Get("Authorization"), "Bearer COSY.") ||
+				wrap.Request.Headers.Get("Cosy-Scene") != "qwork" ||
+				wrap.Request.Headers.Get("Cosy-Clienttype") != "6" {
+				t.Fatalf("missing COSY headers on intl model list: %+v", wrap.Request.Headers)
+			}
+			if status != http.StatusOK {
+				return json.Marshal(pluginapi.HTTPResponse{StatusCode: status})
+			}
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body: []byte(`{"qwork":[
+					{"key":"qwork-auto","display_name":"Standard｜Qwen3.8-Flash","is_vl":true,"is_reasoning":true,"max_input_tokens":200000},
+					{"key":"qwork-advanced","display_name":"Pro","is_vl":true,"is_reasoning":true,"max_input_tokens":400000}
+				]}`),
+			})
+		case wrap.Request.URL == "https://gateway.qwenwork.ai/api/desktop-sessions":
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"access_token":"sk-intl-ticket","base_url":"https://maas.qwenwork.ai","ttl_ms":7200000}`),
+			})
+		case wrap.Request.URL == "https://maas.qwenwork.ai/v1/chat/completions":
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Headers:    http.Header{"Content-Type": {"application/json"}},
+				Body:       []byte(`{"id":"chatcmpl-intl","model":"Pro","choices":[]}`),
+			})
+		default:
+			t.Fatalf("unexpected URL: %s", wrap.Request.URL)
+			return nil, nil
+		}
+	})
+
+	intlStorage := []byte(`{"type":"qwenwork-intl","token":"tok_intl","uid":"u1","machine_id":"m1"}`)
+	res, err := s.modelsForAuth(pluginapi.AuthModelRequest{AuthProvider: providerIntlID, StorageJSON: intlStorage}, "cb-intl-m")
+	if err != nil {
+		t.Fatalf("intl modelsForAuth failed: %v", err)
+	}
+	if res.Provider != providerIntlID || len(res.Models) != 2 || res.Models[0].OwnedBy != providerIntlID || res.Models[0].ID != "qwork-auto" {
+		t.Fatalf("unexpected intl dynamic models: %+v", res)
+	}
+
+	// Failure on a fresh intl credential falls back strictly to the 3 intl tiers (no CN model IDs).
+	status = http.StatusServiceUnavailable
+	fb, err := s.modelsForAuth(pluginapi.AuthModelRequest{
+		AuthProvider: providerIntlID,
+		StorageJSON:  []byte(`{"type":"qwenwork-intl","token":"tok_intl_503","uid":"u2","machine_id":"m2"}`),
+	}, "cb-intl-503")
+	if err != nil || fb.Provider != providerIntlID || len(fb.Models) != 3 {
+		t.Fatalf("expected 3 intl fallback models, got %+v err=%v", fb, err)
+	}
+	wantIDs := []string{"qwork-auto", "qwork-advanced", "qwork-ultimate"}
+	for i, want := range wantIDs {
+		if fb.Models[i].ID != want || fb.Models[i].OwnedBy != providerIntlID {
+			t.Fatalf("fallback[%d] = %+v, want id=%s owner=%s", i, fb.Models[i], want, providerIntlID)
+		}
+	}
+
+	// Execution exchanges desktop-sessions on gateway.qwenwork.ai and calls maas.qwenwork.ai.
+	execRes, err := s.execute(executorRPCRequest{
+		ExecutorRequest: pluginapi.ExecutorRequest{
+			AuthProvider: providerIntlID,
+			Model:        "qwork-advanced",
+			Format:       "openai",
+			Payload:      []byte(`{"model":"qwork-advanced","messages":[{"role":"user","content":"hi"}]}`),
+			StorageJSON:  intlStorage,
+		},
+		Callback: "cb-intl-exec",
+	})
+	if err != nil {
+		t.Fatalf("intl execute failed: %v", err)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(execRes.Payload, &out)
+	if out["model"] != "qwork-advanced" {
+		t.Fatalf("normalized intl model = %v, want qwork-advanced", out["model"])
+	}
+	if len(seenURLs) < 4 {
+		t.Fatalf("expected model list + desktop-sessions + chat calls, got %+v", seenURLs)
 	}
 }

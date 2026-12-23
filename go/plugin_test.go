@@ -116,3 +116,48 @@ func TestConfigReconfigurePrefix(t *testing.T) {
 		t.Fatalf("cleared ModelPrefix = %q, want empty", got)
 	}
 }
+
+func TestIdentifiersExposeCNAndIntlWithoutHostCalls(t *testing.T) {
+	s := newTestService(t, func(method string, _ any) (json.RawMessage, error) {
+		t.Fatalf("unexpected host callback %s during identifier lookup", method)
+		return nil, nil
+	})
+
+	checkIDs := func(method string) {
+		t.Helper()
+		resAny, err := s.dispatch(method, nil)
+		if err != nil {
+			t.Fatalf("%s failed: %v", method, err)
+		}
+		res := resAny.(map[string]any)
+		ids, _ := res["identifiers"].([]string)
+		creds, _ := res["credential_providers"].([]string)
+		if len(ids) != 2 || ids[0] != providerID || ids[1] != providerIntlID {
+			t.Fatalf("%s identifiers = %+v, want [%s %s]", method, ids, providerID, providerIntlID)
+		}
+		if len(creds) != 2 || creds[0] != providerID || creds[1] != providerIntlID {
+			t.Fatalf("%s credential_providers = %+v, want [%s %s]", method, creds, providerID, providerIntlID)
+		}
+		if method == pluginabi.MethodAuthIdentifier {
+			entries, _ := res["entries"].([]pluginapi.AuthProviderEntry)
+			if len(entries) != 2 ||
+				entries[0].Identifier != providerID || entries[0].Name != providerName ||
+				entries[1].Identifier != providerIntlID || entries[1].Name != providerIntlName {
+				t.Fatalf("unexpected auth entries: %+v", entries)
+			}
+		}
+	}
+
+	checkIDs(pluginabi.MethodAuthIdentifier)
+	checkIDs(pluginabi.MethodExecutorIdentifier)
+	checkIDs(pluginabi.MethodQuotaIdentifier)
+
+	descAny, err := s.dispatch(pluginabi.MethodQuotaDescribe, nil)
+	if err != nil {
+		t.Fatalf("quota.describe failed: %v", err)
+	}
+	desc := descAny.(pluginapi.QuotaDescribeResponse)
+	if len(desc.SupportedProviders) != 2 || desc.SupportedProviders[0] != providerID || desc.SupportedProviders[1] != providerIntlID {
+		t.Fatalf("quota.describe SupportedProviders = %+v, want [%s %s]", desc.SupportedProviders, providerID, providerIntlID)
+	}
+}

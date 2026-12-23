@@ -9,11 +9,13 @@ import (
 )
 
 const (
-	pluginID       = "omc-qwenwork-oauth"
-	pluginName     = "OMC QwenWork OAuth"
-	providerID     = "qwenwork"
-	providerName   = "QwenWork"
-	resourcePrefix = "/v0/resource/plugins/" + pluginID
+	pluginID         = "omc-qwenwork-oauth"
+	pluginName       = "OMC QwenWork OAuth"
+	providerID       = "qwenwork"
+	providerName     = "QwenWork"
+	providerIntlID   = "qwenwork-intl"
+	providerIntlName = "QwenWork Intl"
+	resourcePrefix   = "/v0/resource/plugins/" + pluginID
 )
 
 //go:embed assets/logo.png

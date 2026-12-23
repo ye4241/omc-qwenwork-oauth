@@ -18,14 +18,107 @@ import (
 )
 
 const (
-	defaultOrigin          = "https://gateway.qwenwork.cn"
-	oauthClientID          = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
-	oauthRedirect          = "qwenwork-cn://"
-	clientVersion          = "1.2.1"
-	releaseVersion         = "1.2.1-26092107"
-	clientBuild            = "26092107"
-	refreshLeadSeconds     = 600 // 10 minutes; enables CPA's auto-refresh loop for plugin providers
+	defaultOrigin      = "https://gateway.qwenwork.cn"
+	oauthClientID      = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
+	oauthRedirect      = "qwenwork-cn://"
+	intlOrigin         = "https://gateway.qwenwork.ai"
+	intlDeviceClientID = "cc65e5fc-05bd-4f5d-a4e8-0df19aa3d75a"
+	intlDeviceRedirect = "qwenwork://"
+	clientVersion      = "1.2.1"
+	releaseVersion     = "1.2.1-26092107"
+	clientBuild        = "26092107"
+	refreshLeadSeconds = 600 // 10 minutes; enables CPA's auto-refresh loop for plugin providers
 )
+
+type siteProfile struct {
+	ProviderID     string
+	ProviderName   string
+	Origin         string
+	DeviceClientID string
+	DeviceRedirect string
+	SupportsLocal  bool
+}
+
+var (
+	siteCN = siteProfile{
+		ProviderID:     providerID,
+		ProviderName:   providerName,
+		Origin:         defaultOrigin,
+		DeviceClientID: oauthClientID,
+		DeviceRedirect: oauthRedirect,
+		SupportsLocal:  true,
+	}
+	siteIntl = siteProfile{
+		ProviderID:     providerIntlID,
+		ProviderName:   providerIntlName,
+		Origin:         intlOrigin,
+		DeviceClientID: intlDeviceClientID,
+		DeviceRedirect: intlDeviceRedirect,
+		SupportsLocal:  false,
+	}
+)
+
+func (p siteProfile) staticModels() []modelDef {
+	if p.ProviderID == providerIntlID {
+		return intlStaticModelDefs
+	}
+	return staticModelDefs
+}
+
+func supportedProviders() []string {
+	return []string{providerID, providerIntlID}
+}
+
+func siteForProvider(id string) (siteProfile, bool) {
+	switch strings.TrimSpace(id) {
+	case providerID:
+		return siteCN, true
+	case providerIntlID:
+		return siteIntl, true
+	default:
+		return siteProfile{}, false
+	}
+}
+
+func siteForOrigin(origin string) (siteProfile, bool) {
+	switch strings.TrimRight(strings.TrimSpace(origin), "/") {
+	case defaultOrigin:
+		return siteCN, true
+	case intlOrigin:
+		return siteIntl, true
+	default:
+		return siteProfile{}, false
+	}
+}
+
+func hasExplicitProvider(doc CredentialFile) bool {
+	return strings.TrimSpace(doc.Type) != "" || strings.TrimSpace(doc.Provider) != "" || strings.TrimSpace(doc.OAuthProvider) != ""
+}
+
+func siteForDoc(doc CredentialFile, fallbackProvider string) (siteProfile, bool) {
+	for _, raw := range []string{doc.Type, doc.Provider, doc.OAuthProvider} {
+		if site, ok := siteForProvider(raw); ok {
+			return site, true
+		}
+	}
+	if hasExplicitProvider(doc) {
+		return siteProfile{}, false
+	}
+	return siteForProvider(fallbackProvider)
+}
+
+func resolveDocSite(doc CredentialFile, fallbackProvider string) (siteProfile, bool) {
+	if site, ok := siteForDoc(doc, fallbackProvider); ok {
+		return site, true
+	}
+	if hasExplicitProvider(doc) {
+		return siteProfile{}, false
+	}
+	if site, ok := siteForOrigin(doc.Origin); ok {
+		return site, true
+	}
+	return siteCN, true
+}
 
 // CredentialFile is the on-disk JSON shape stored in CPA/OMC auth files and accepted on import.
 type CredentialFile struct {
@@ -56,6 +149,7 @@ type CredentialFile struct {
 
 // ResolvedCredential holds the runtime bearer token and validated origin for a single request.
 type ResolvedCredential struct {
+	Provider     string
 	Token        string
 	RefreshToken string
 	Origin       string
@@ -88,13 +182,16 @@ func validAccountID(id string) bool {
 	return id != "." && id != ".." && !strings.Contains(id, "..")
 }
 
-func isQwenWorkDoc(doc CredentialFile) bool {
-	return doc.Type == providerID || doc.Provider == providerID || doc.OAuthProvider == providerID
-}
-
 func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseResponse, error) {
 	var doc CredentialFile
-	if len(r.RawJSON) == 0 || json.Unmarshal(r.RawJSON, &doc) != nil || !isQwenWorkDoc(doc) {
+	if len(r.RawJSON) == 0 || json.Unmarshal(r.RawJSON, &doc) != nil {
+		return pluginapi.AuthParseResponse{}, nil
+	}
+	site, ok := siteForDoc(doc, "")
+	if !ok {
+		return pluginapi.AuthParseResponse{}, nil
+	}
+	if reqProv := strings.TrimSpace(r.Provider); reqProv != "" && reqProv != site.ProviderID {
 		return pluginapi.AuthParseResponse{}, nil
 	}
 
@@ -108,6 +205,9 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 	}
 	if kind != "oauth" && kind != "local" {
 		return pluginapi.AuthParseResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unsupported credential auth_kind", http.StatusBadRequest)
+	}
+	if kind == "local" && !site.SupportsLocal {
+		return pluginapi.AuthParseResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: local auth_kind is not supported for "+site.ProviderID, http.StatusBadRequest)
 	}
 	if kind == "oauth" && !safeToken(doc.Token) {
 		return pluginapi.AuthParseResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: credential missing valid token", http.StatusBadRequest)
@@ -134,13 +234,13 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 			if !validAccountID(uid) {
 				return pluginapi.AuthParseResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unsafe account identifier", http.StatusBadRequest)
 			}
-			if strings.HasPrefix(uid, providerID+"-") {
+			if strings.HasPrefix(uid, site.ProviderID+"-") {
 				id = uid + ".json"
 			} else {
-				id = providerID + "-" + uid + ".json"
+				id = site.ProviderID + "-" + uid + ".json"
 			}
 		} else {
-			id = providerID + "-" + shortTokenHash(doc.Token) + ".json"
+			id = site.ProviderID + "-" + shortTokenHash(doc.Token) + ".json"
 		}
 	}
 
@@ -152,9 +252,9 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 		next = s.now().Add(24 * time.Hour)
 	}
 
-	attrs, meta := buildAuthAttributesAndMetadata(doc, kind, label, "")
+	attrs, meta := buildAuthAttributesAndMetadata(site, doc, kind, label, "")
 	auth := pluginapi.AuthData{
-		Provider:         providerID,
+		Provider:         site.ProviderID,
 		ID:               id,
 		FileName:         r.FileName,
 		Label:            label,
@@ -170,13 +270,13 @@ func (s *Service) parseAuth(r pluginapi.AuthParseRequest) (pluginapi.AuthParseRe
 // buildAuthAttributesAndMetadata populates the scheduling metadata keys that CLIProxyAPI's
 // auto_refresh_loop reads (refresh_interval_seconds, expires_at, last_refresh) so plugin
 // OAuth credentials are refreshed proactively without relying on built-in provider leads.
-func buildAuthAttributesAndMetadata(doc CredentialFile, kind, label, orgName string) (map[string]string, map[string]any) {
+func buildAuthAttributesAndMetadata(site siteProfile, doc CredentialFile, kind, label, orgName string) (map[string]string, map[string]any) {
 	attrs := map[string]string{
-		"auth_provider": providerID,
+		"auth_provider": site.ProviderID,
 		"auth_kind":     kind,
 	}
 	meta := map[string]any{
-		"type":      providerID,
+		"type":      site.ProviderID,
 		"auth_kind": kind,
 		"uid":       doc.UID,
 		"label":     label,
@@ -200,12 +300,13 @@ func buildAuthAttributesAndMetadata(doc CredentialFile, kind, label, orgName str
 	return attrs, meta
 }
 
-func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
+func (s *Service) resolveCredential(raw []byte, fallbackProvider string) (ResolvedCredential, error) {
 	var doc CredentialFile
 	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
 		return ResolvedCredential{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: invalid credential JSON", http.StatusBadRequest)
 	}
-	if doc.Type != "" && !isQwenWorkDoc(doc) {
+	site, ok := resolveDocSite(doc, fallbackProvider)
+	if !ok {
 		return ResolvedCredential{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unexpected credential provider", http.StatusBadRequest)
 	}
 	if doc.Disabled {
@@ -215,7 +316,7 @@ func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
 	cfg := s.config()
 	origin := strings.TrimRight(strings.TrimSpace(doc.Origin), "/")
 	if origin == "" {
-		origin = defaultOrigin
+		origin = site.Origin
 	}
 
 	token := strings.TrimSpace(doc.Token)
@@ -227,6 +328,9 @@ func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
 		} else {
 			kind = "local"
 		}
+	}
+	if kind == "local" && !site.SupportsLocal {
+		return ResolvedCredential{}, fault("invalid_auth", "qwenwork: local client auth is not supported for "+site.ProviderID, http.StatusBadRequest)
 	}
 
 	if token == "" {
@@ -265,6 +369,7 @@ func (s *Service) resolveCredential(raw []byte) (ResolvedCredential, error) {
 		return ResolvedCredential{}, err
 	}
 	return ResolvedCredential{
+		Provider:     site.ProviderID,
 		Token:        token,
 		RefreshToken: refresh,
 		Origin:       validatedOrigin,
@@ -286,11 +391,11 @@ type HostPolicy struct {
 }
 
 func (p HostPolicy) ValidateOrigin(ctx context.Context, rawURL string) (string, error) {
-	return p.validate(ctx, rawURL, []string{"qwenwork.cn"})
+	return p.validate(ctx, rawURL, []string{"qwenwork.cn", "qwenwork.ai"})
 }
 
 func (p HostPolicy) ValidateMaaSBase(ctx context.Context, rawURL string) (string, error) {
-	return p.validate(ctx, rawURL, []string{"qwenwork.cn", "aliyuncs.com", "aliyun.com"})
+	return p.validate(ctx, rawURL, []string{"qwenwork.cn", "qwenwork.ai", "aliyuncs.com", "aliyun.com", "alibabacloud.com"})
 }
 
 func (p HostPolicy) validate(ctx context.Context, rawURL string, suffixes []string) (string, error) {

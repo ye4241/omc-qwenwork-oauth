@@ -8,7 +8,7 @@
 
 - **PKCE OAuth 设备码登录**：浏览器完成授权后自动轮询并在宿主目录落盘凭证。
 - **支持凭证文件导入**：支持在 OMC / CPA 面板直接导入 QwenWork OAuth 凭证 JSON；在 Windows 上也兼容 `auth_kind: "local"` 本机客户端登录态导入。
-- **动态模型发现**：按账号实时拉取千问办公当前开放的模型目录（内置 15 分钟缓存与 15 模型静态兜底目录）。
+- **动态模型发现**：按账号实时拉取千问办公当前开放的模型目录（内置 15 分钟缓存；`qwenwork` 静态兜底 15 个模型，`qwenwork-intl` 静态兜底 3 个路由档位：`qwork-auto`、`qwork-advanced`、`qwork-ultimate`）。
 - **OpenAI 兼容模型执行**：支持流式 SSE 与非流式 Chat Completions，内置 2 小时 MaaS 临时票缓存与 401/403 自动重换票重试。
 - **标准化额度展示**：通过原生 `quota_provider` 接口输出套餐层级、总可用积分摘要以及每日 / 月度 / 其他积分分桶与精确重置时间。
 - **无自定义插件 UI**：仅提供内嵌静态图标与公开 `omc.json` 多语言声明，无额外管理面暴露。
@@ -31,13 +31,13 @@ plugins:
 
 ### OAuth 设备码登录（推荐）
 
-1. 在面板的 **OAuth 管理** 中选择 **QwenWork**；
+1. 在面板的 **OAuth 管理** 中选择 **QwenWork**（国内站 `gateway.qwenwork.cn`）或 **QwenWork Intl**（国际站 `gateway.qwenwork.ai`）；
 2. 在浏览器打开授权链接并完成账号登录；
-3. 浏览器提示打开 `qwenwork-cn://` 时直接取消即可，面板会自动完成轮询并保存 `qwenwork-<uid>.json`。
+3. 浏览器提示打开 `qwenwork-cn://`（国内站）或 `qwenwork://`（国际站）时直接取消即可，面板会自动完成轮询并保存 `qwenwork-<uid>.json` 或 `qwenwork-intl-<uid>.json`。
 
 ### 凭证文件导入
 
-可在面板中直接导入已有的 `qwenwork-*.json` OAuth 凭证文件。Windows 用户也可以导入包含 `"auth_kind": "local"` 与 `"auth_dir"` 的 `qwenwork-local.json`，实时读取本机千问办公登录态，不复制文件也不轮换 refresh token。
+可在面板中直接导入已有的 `qwenwork-*.json` 或 `qwenwork-intl-*.json` OAuth 凭证文件。国内版 Windows 用户也可以导入包含 `"auth_kind": "local"` 与 `"auth_dir"` 的 `qwenwork-local.json`，实时读取本机千问办公登录态，不复制文件也不轮换 refresh token（`qwenwork-intl` 不支持 `local` 导入）。
 
 ## 额度展示
 

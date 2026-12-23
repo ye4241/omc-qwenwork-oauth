@@ -30,6 +30,7 @@ type spentRefresh struct {
 }
 
 type loginSession struct {
+	site      siteProfile
 	verifier  string
 	challenge string
 	machineID string
@@ -53,7 +54,15 @@ func (s *Service) sweepLoginsLocked(now time.Time) {
 	}
 }
 
-func (s *Service) startLogin(_ pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
+func (s *Service) startLogin(req pluginapi.AuthLoginStartRequest) (pluginapi.AuthLoginStartResponse, error) {
+	site := siteCN
+	if prov := strings.TrimSpace(req.Provider); prov != "" {
+		var ok bool
+		site, ok = siteForProvider(prov)
+		if !ok {
+			return pluginapi.AuthLoginStartResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unsupported auth provider", http.StatusBadRequest)
+		}
+	}
 	now := s.now()
 	verifier, challenge := newPKCE()
 	nonce := newUUID()
@@ -62,6 +71,7 @@ func (s *Service) startLogin(_ pluginapi.AuthLoginStartRequest) (pluginapi.AuthL
 	s.mu.Lock()
 	s.sweepLoginsLocked(now)
 	s.logins[nonce] = &loginSession{
+		site:      site,
 		verifier:  verifier,
 		challenge: challenge,
 		machineID: machineID,
@@ -74,12 +84,14 @@ func (s *Service) startLogin(_ pluginapi.AuthLoginStartRequest) (pluginapi.AuthL
 	q.Set("challenge_method", "S256")
 	q.Set("nonce", nonce)
 	q.Set("machine_id", machineID)
-	q.Set("client_id", oauthClientID)
-	q.Set("redirect_uri", oauthRedirect)
+	q.Set("client_id", site.DeviceClientID)
+	if site.DeviceRedirect != "" {
+		q.Set("redirect_uri", site.DeviceRedirect)
+	}
 
 	return pluginapi.AuthLoginStartResponse{
-		Provider:  providerID,
-		URL:       defaultOrigin + "/device/selectAccounts?" + q.Encode(),
+		Provider:  site.ProviderID,
+		URL:       site.Origin + "/device/selectAccounts?" + q.Encode(),
 		State:     nonce,
 		ExpiresAt: now.Add(deviceFlowTTL),
 		Metadata:  map[string]any{"machine_id": machineID},
@@ -102,6 +114,12 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 			Message: "sign-in session expired or not found; start again",
 		}, nil
 	}
+	if reqProv := strings.TrimSpace(req.Provider); reqProv != "" && reqProv != st.site.ProviderID {
+		return pluginapi.AuthLoginPollResponse{
+			Status:  pluginapi.AuthLoginStatusError,
+			Message: "sign-in session provider mismatch",
+		}, nil
+	}
 
 	q := url.Values{}
 	q.Set("nonce", state)
@@ -112,7 +130,7 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 	h.Set("Accept", "application/json")
 	h.Set("X-Request-Id", newUUID())
 
-	resp, err := s.doHTTP(callbackID, http.MethodGet, defaultOrigin+"/api/v1/deviceToken/poll?"+q.Encode(), h, nil)
+	resp, err := s.doHTTP(callbackID, http.MethodGet, st.site.Origin+"/api/v1/deviceToken/poll?"+q.Encode(), h, nil)
 	if err != nil {
 		return pluginapi.AuthLoginPollResponse{
 			Status:  pluginapi.AuthLoginStatusPending,
@@ -188,7 +206,7 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 	delete(s.logins, state)
 	s.mu.Unlock()
 
-	identity := s.fetchAccountIdentity(callbackID, defaultOrigin, token)
+	identity := s.fetchAccountIdentity(callbackID, st.site.Origin, token)
 	if identity.UID == "" {
 		identity.UID = strings.TrimSpace(out.UserID)
 	}
@@ -196,16 +214,16 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 	if validAccountID(identity.UID) {
 		accountSuffix = identity.UID
 	}
-	fileName := providerID + "-" + accountSuffix + ".json"
-	label := friendlyAccountLabel(identity, accountSuffix)
+	fileName := st.site.ProviderID + "-" + accountSuffix + ".json"
+	label := friendlyAccountLabel(identity, accountSuffix, st.site.ProviderName)
 	expiresAt := resolveDeviceExpiresAt(out.ExpiresAt, out.ExpiresIn, now)
 
 	doc := CredentialFile{
-		Type:             providerID,
-		Provider:         providerID,
-		OAuthProvider:    providerID,
+		Type:             st.site.ProviderID,
+		Provider:         st.site.ProviderID,
+		OAuthProvider:    st.site.ProviderID,
 		AuthKind:         "oauth",
-		AccountID:        providerID + "-" + accountSuffix,
+		AccountID:        st.site.ProviderID + "-" + accountSuffix,
 		UpdatedAt:        now.UTC().Format(time.RFC3339),
 		Token:            token,
 		RefreshToken:     out.RefreshToken,
@@ -219,16 +237,16 @@ func (s *Service) pollLogin(req pluginapi.AuthLoginPollRequest, callbackID strin
 		Name:             label,
 		DisplayName:      label,
 		KeySource:        "oauth",
-		Origin:           defaultOrigin,
+		Origin:           st.site.Origin,
 	}
 	storage, err := json.Marshal(doc)
 	if err != nil {
 		return pluginapi.AuthLoginPollResponse{}, fault("internal_error", "qwenwork: failed to encode credential", http.StatusInternalServerError)
 	}
 	next := nextRefreshAt(doc.ExpiresAt, now)
-	attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, identity.OrgName)
+	attrs, meta := buildAuthAttributesAndMetadata(st.site, doc, "oauth", label, identity.OrgName)
 	auth := pluginapi.AuthData{
-		Provider:         providerID,
+		Provider:         st.site.ProviderID,
 		ID:               fileName,
 		FileName:         fileName,
 		Label:            label,
@@ -253,7 +271,7 @@ type accountIdentity struct {
 	TeamID   string
 }
 
-func friendlyAccountLabel(id accountIdentity, fallback string) string {
+func friendlyAccountLabel(id accountIdentity, fallback, defaultName string) string {
 	base := firstNonEmpty(id.Name, id.Username)
 	org := strings.TrimSpace(id.OrgName)
 	switch {
@@ -262,7 +280,7 @@ func friendlyAccountLabel(id accountIdentity, fallback string) string {
 	case base != "":
 		return base
 	default:
-		return firstNonEmpty(fallback, providerName)
+		return firstNonEmpty(fallback, defaultName, providerName)
 	}
 }
 
@@ -404,28 +422,39 @@ func (s *Service) recordSpent(oldRefresh string, entry spentRefresh, now time.Ti
 	s.spent[oldRefresh] = entry
 }
 
+func buildRefreshResponse(site siteProfile, authID string, doc CredentialFile, kind string, next time.Time) pluginapi.AuthRefreshResponse {
+	rawStorage, _ := json.Marshal(doc)
+	label := firstNonEmpty(doc.Label, doc.DisplayName, site.ProviderName)
+	attrs, meta := buildAuthAttributesAndMetadata(site, doc, kind, label, "")
+	return pluginapi.AuthRefreshResponse{
+		Auth: pluginapi.AuthData{
+			Provider:         site.ProviderID,
+			ID:               authID,
+			Label:            label,
+			Disabled:         doc.Disabled,
+			StorageJSON:      rawStorage,
+			Attributes:       attrs,
+			Metadata:         meta,
+			NextRefreshAfter: next,
+		},
+		NextRefreshAfter: next,
+	}
+}
+
 func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID string) (pluginapi.AuthRefreshResponse, error) {
 	now := s.now()
 	var doc CredentialFile
 	if len(req.StorageJSON) == 0 || json.Unmarshal(req.StorageJSON, &doc) != nil {
 		return pluginapi.AuthRefreshResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: invalid credential JSON", http.StatusBadRequest)
 	}
+	site, ok := resolveDocSite(doc, req.AuthProvider)
+	if !ok {
+		return pluginapi.AuthRefreshResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: unexpected credential provider", http.StatusBadRequest)
+	}
 
 	if doc.AuthKind == "local" || strings.TrimSpace(doc.RefreshToken) == "" {
 		doc.UpdatedAt = now.UTC().Format(time.RFC3339)
-		rawStorage, _ := json.Marshal(doc)
-		next := now.Add(24 * time.Hour)
-		auth := pluginapi.AuthData{
-			Provider:         providerID,
-			ID:               req.AuthID,
-			Label:            firstNonEmpty(doc.Label, doc.DisplayName, providerName),
-			Disabled:         doc.Disabled,
-			StorageJSON:      rawStorage,
-			Attributes:       map[string]string{"auth_provider": providerID, "auth_kind": firstNonEmpty(doc.AuthKind, "local")},
-			Metadata:         map[string]any{"type": providerID, "auth_kind": firstNonEmpty(doc.AuthKind, "local"), "uid": doc.UID, "note": doc.Note},
-			NextRefreshAfter: next,
-		}
-		return pluginapi.AuthRefreshResponse{Auth: auth, NextRefreshAfter: next}, nil
+		return buildRefreshResponse(site, req.AuthID, doc, firstNonEmpty(doc.AuthKind, "local"), now.Add(24*time.Hour)), nil
 	}
 
 	// Serialize refresh calls so a single-use refresh token is never spent twice concurrently.
@@ -445,24 +474,10 @@ func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID strin
 			doc.RefreshExpiresAt = prior.refreshExpiresAt
 		}
 		doc.UpdatedAt = now.UTC().Format(time.RFC3339)
-		rawStorage, _ := json.Marshal(doc)
-		next := nextRefreshAfterRenewal(doc.ExpiresAt, now)
-		label := firstNonEmpty(doc.Label, doc.DisplayName, providerName)
-		attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, "")
-		auth := pluginapi.AuthData{
-			Provider:         providerID,
-			ID:               req.AuthID,
-			Label:            label,
-			Disabled:         doc.Disabled,
-			StorageJSON:      rawStorage,
-			Attributes:       attrs,
-			Metadata:         meta,
-			NextRefreshAfter: next,
-		}
-		return pluginapi.AuthRefreshResponse{Auth: auth, NextRefreshAfter: next}, nil
+		return buildRefreshResponse(site, req.AuthID, doc, "oauth", nextRefreshAfterRenewal(doc.ExpiresAt, now)), nil
 	}
 
-	origin := strings.TrimRight(firstNonEmpty(doc.Origin, defaultOrigin), "/")
+	origin := strings.TrimRight(firstNonEmpty(doc.Origin, site.Origin), "/")
 	validatedOrigin, err := s.Policy.ValidateOrigin(s.ctx, origin)
 	if err != nil {
 		return pluginapi.AuthRefreshResponse{}, err
@@ -471,9 +486,9 @@ func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID strin
 	refreshBody := map[string]any{
 		"refresh_token": oldRefresh,
 	}
-	if validatedOrigin == defaultOrigin {
-		refreshBody["client_id"] = oauthClientID
-		refreshBody["redirect_uri"] = oauthRedirect
+	if originSite, ok := siteForOrigin(validatedOrigin); ok && originSite.DeviceClientID != "" && originSite.DeviceRedirect != "" {
+		refreshBody["client_id"] = originSite.DeviceClientID
+		refreshBody["redirect_uri"] = originSite.DeviceRedirect
 	}
 	// Biz accounts must refresh with target="biz" and team_id to prevent downgrading into a personal token.
 	if doc.Identity == "biz" && strings.TrimSpace(doc.TeamID) != "" {
@@ -532,21 +547,7 @@ func (s *Service) refreshAuth(req pluginapi.AuthRefreshRequest, callbackID strin
 		refreshExpiresAt: doc.RefreshExpiresAt,
 	}, now)
 
-	rawStorage, _ := json.Marshal(doc)
-	next := nextRefreshAfterRenewal(doc.ExpiresAt, now)
-	label := firstNonEmpty(doc.Label, doc.DisplayName, providerName)
-	attrs, meta := buildAuthAttributesAndMetadata(doc, "oauth", label, "")
-	auth := pluginapi.AuthData{
-		Provider:         providerID,
-		ID:               req.AuthID,
-		Label:            label,
-		Disabled:         doc.Disabled,
-		StorageJSON:      rawStorage,
-		Attributes:       attrs,
-		Metadata:         meta,
-		NextRefreshAfter: next,
-	}
-	return pluginapi.AuthRefreshResponse{Auth: auth, NextRefreshAfter: next}, nil
+	return buildRefreshResponse(site, req.AuthID, doc, "oauth", nextRefreshAfterRenewal(doc.ExpiresAt, now)), nil
 }
 
 func parseExpiryTime(raw string) (time.Time, bool) {

@@ -8,7 +8,7 @@ Sign in to your QwenWork account from [Oh My CPA](https://github.com/WizisCool/o
 
 - **PKCE OAuth device login**: Authorize in your browser and automatically persist credentials in the host auth store.
 - **Credential file import**: Import existing QwenWork OAuth JSON files (or optional Windows desktop client local state) directly through the panel's credential import flow.
-- **Live model discovery**: Fetches each account's active QwenWork model catalog dynamically (with a 15-minute cache and a 15-model static fallback catalog).
+- **Live model discovery**: Fetches each account's active QwenWork model catalog dynamically (with a 15-minute cache; static fallback catalogs are 15 models for `qwenwork` and 3 routing tiers for `qwenwork-intl`: `qwork-auto`, `qwork-advanced`, `qwork-ultimate`).
 - **OpenAI-compatible execution**: Streaming SSE and non-streaming Chat Completions with automatic 2-hour MaaS session ticket caching and single-retry renewal on 401/403.
 - **Normalized quota display**: Plan tier, available/total credit summary, and Daily / Monthly / Other credit progress buckets with exact reset times in the native panel.
 - **No custom plugin UI**: Exposes only embedded static icons and the public `omc.json` declaration.
@@ -31,13 +31,13 @@ plugins:
 
 ### OAuth (Recommended)
 
-1. Open **OAuth Management** in your panel and choose **QwenWork**.
+1. Open **OAuth Management** in your panel and choose **QwenWork** (`gateway.qwenwork.cn`) or **QwenWork Intl** (`gateway.qwenwork.ai`).
 2. Open the authorization link in your browser and complete sign-in.
-3. If the browser prompts to open `qwenwork-cn://`, you can cancel it; the panel finishes polling automatically and saves `qwenwork-<uid>.json`.
+3. If the browser prompts to open `qwenwork-cn://` (CN) or `qwenwork://` (Intl), you can cancel it; the panel finishes polling automatically and saves `qwenwork-<uid>.json` or `qwenwork-intl-<uid>.json`.
 
 ### Credential File Import
 
-You can import an existing `qwenwork-*.json` OAuth credential file directly in your panel. On Windows, you can also import a `qwenwork-local.json` file with `"auth_kind": "local"` and `"auth_dir"` pointing to `%APPDATA%\QwenWorkCN` to read the local desktop login without rotating its refresh token.
+You can import an existing `qwenwork-*.json` or `qwenwork-intl-*.json` OAuth credential file directly in your panel. For CN accounts on Windows, you can also import a `qwenwork-local.json` file with `"auth_kind": "local"` and `"auth_dir"` pointing to `%APPDATA%\QwenWorkCN` to read the local desktop login without rotating its refresh token (`local` import is not supported for `qwenwork-intl`).
 
 ## Quota
 

@@ -255,7 +255,7 @@ func TestRefreshExpiresInAndSpentDeduplication(t *testing.T) {
 	}
 
 	// resolveCredential with pre-save StorageJSON also sees the in-memory rotated token (read-only).
-	cred, err := s.resolveCredential(origStorage)
+	cred, err := s.resolveCredential(origStorage, "")
 	if err != nil {
 		t.Fatalf("resolveCredential failed: %v", err)
 	}
@@ -335,5 +335,170 @@ func TestEnterpriseOriginRefreshOmitsRedirectURI(t *testing.T) {
 	storage := []byte(`{"type":"qwenwork","uid":"u1","token":"tok_old","refresh_token":"ref_old","origin":"https://acme.vpc.qwenwork.cn"}`)
 	if _, err := s.refreshAuth(pluginapi.AuthRefreshRequest{AuthID: "qwenwork-u1.json", StorageJSON: storage}, "cb-ent"); err != nil {
 		t.Fatalf("enterprise refreshAuth failed: %v", err)
+	}
+}
+
+func TestQwenWorkIntlLoginRefreshParseAndHostPolicy(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	var seenURLs []string
+	var refreshBodies []map[string]any
+	s := newTestService(t, func(method string, payload any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostHTTPDo {
+			t.Fatalf("unexpected RPC method: %s", method)
+		}
+		b, _ := json.Marshal(payload)
+		var wrap struct {
+			Request pluginapi.HTTPRequest `json:"request"`
+		}
+		_ = json.Unmarshal(b, &wrap)
+		seenURLs = append(seenURLs, wrap.Request.URL)
+		if strings.Contains(wrap.Request.URL, "qwenwork.cn") {
+			t.Fatalf("intl request must never hit qwenwork.cn: %s", wrap.Request.URL)
+		}
+		switch {
+		case strings.Contains(wrap.Request.URL, "/api/v1/deviceToken/poll"):
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"token":"dt_intl","refresh_token":"dtr_intl","expires_in":3600}`),
+			})
+		case strings.Contains(wrap.Request.URL, "/api/v1/adapter/user/account-context"):
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"data":{"user":{"id":"intl-user-1","name":"Bob"}}}`),
+			})
+		case strings.Contains(wrap.Request.URL, "/api/v1/deviceToken/refresh"):
+			var body map[string]any
+			_ = json.Unmarshal(wrap.Request.Body, &body)
+			refreshBodies = append(refreshBodies, body)
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"token":"dt_intl_2","refresh_token":"dtr_intl_2","expires_in":7200}`),
+			})
+		default:
+			t.Fatalf("unexpected URL: %s", wrap.Request.URL)
+			return nil, nil
+		}
+	})
+	s.Now = func() time.Time { return fixedNow }
+
+	// Unsupported provider fails cleanly.
+	if _, err := s.startLogin(pluginapi.AuthLoginStartRequest{Provider: "unknown"}); err == nil {
+		t.Fatalf("expected error for unsupported provider")
+	}
+
+	// Start Intl login uses gateway wrapper pair and never references qwenwork-cn.
+	startRes, err := s.startLogin(pluginapi.AuthLoginStartRequest{Provider: providerIntlID})
+	if err != nil {
+		t.Fatalf("startLogin(intl) failed: %v", err)
+	}
+	u, err := url.Parse(startRes.URL)
+	if err != nil ||
+		startRes.Provider != providerIntlID ||
+		u.Scheme != "https" || u.Host != "gateway.qwenwork.ai" ||
+		u.Path != "/device/selectAccounts" ||
+		u.Query().Get("client_id") != intlDeviceClientID ||
+		u.Query().Get("redirect_uri") != intlDeviceRedirect ||
+		u.Query().Get("challenge_method") != "S256" ||
+		strings.Contains(startRes.URL, "qwenwork-cn") {
+		t.Fatalf("unexpected intl login start response: %+v", startRes)
+	}
+
+	// Polling with mismatched provider fails without consuming the session.
+	mismatch, err := s.pollLogin(pluginapi.AuthLoginPollRequest{Provider: providerID, State: startRes.State}, "cb-mismatch")
+	if err != nil || mismatch.Status != pluginapi.AuthLoginStatusError {
+		t.Fatalf("expected error on provider mismatch poll, got %+v err=%v", mismatch, err)
+	}
+
+	// Poll completes on gateway.qwenwork.ai with qwenwork-intl metadata.
+	done, err := s.pollLogin(pluginapi.AuthLoginPollRequest{Provider: providerIntlID, State: startRes.State}, "cb-intl")
+	if err != nil || done.Status != pluginapi.AuthLoginStatusSuccess {
+		t.Fatalf("pollLogin(intl) failed: %+v err=%v", done, err)
+	}
+	if done.Auth.Provider != providerIntlID ||
+		done.Auth.FileName != "qwenwork-intl-intl-user-1.json" ||
+		done.Auth.Attributes["auth_provider"] != providerIntlID ||
+		done.Auth.Attributes["refresh_interval_seconds"] != "600" ||
+		done.Auth.Metadata["refresh_interval_seconds"] != refreshLeadSeconds ||
+		done.Auth.Metadata["expires_at"] != "2026-12-23T15:00:00Z" ||
+		done.Auth.Metadata["last_refresh"] != "2026-12-23T14:00:00Z" {
+		t.Fatalf("unexpected intl auth data: %+v", done.Auth)
+	}
+	var savedDoc CredentialFile
+	_ = json.Unmarshal(done.Auth.StorageJSON, &savedDoc)
+	if savedDoc.Type != providerIntlID || savedDoc.Origin != intlOrigin {
+		t.Fatalf("unexpected intl saved credential: %+v", savedDoc)
+	}
+
+	// Refresh personal Intl credential sends wrapper pair, not issuer pair.
+	refRes, err := s.refreshAuth(pluginapi.AuthRefreshRequest{
+		AuthID:       done.Auth.ID,
+		AuthProvider: providerIntlID,
+		StorageJSON:  done.Auth.StorageJSON,
+	}, "cb-intl-ref")
+	if err != nil {
+		t.Fatalf("refreshAuth(intl) failed: %v", err)
+	}
+	if refRes.Auth.Provider != providerIntlID || len(refreshBodies) != 1 {
+		t.Fatalf("unexpected intl refresh result: %+v bodies=%d", refRes.Auth, len(refreshBodies))
+	}
+	if b := refreshBodies[0]; b["target"] != "c" || b["client_id"] != intlDeviceClientID || b["redirect_uri"] != intlDeviceRedirect {
+		t.Fatalf("expected intl wrapper pair on personal refresh, got %+v", b)
+	}
+
+	// Refresh biz Intl credential preserves target=biz, team_id, and wrapper pair.
+	bizStorage := []byte(`{"type":"qwenwork-intl","uid":"biz-1","token":"dt_b","refresh_token":"dtr_b","identity":"biz","team_id":"team-99","origin":"https://gateway.qwenwork.ai"}`)
+	if _, err := s.refreshAuth(pluginapi.AuthRefreshRequest{AuthID: "qwenwork-intl-biz-1.json", AuthProvider: providerIntlID, StorageJSON: bizStorage}, "cb-intl-biz"); err != nil {
+		t.Fatalf("refreshAuth(intl biz) failed: %v", err)
+	}
+	if b := refreshBodies[1]; b["target"] != "biz" || b["team_id"] != "team-99" || b["client_id"] != intlDeviceClientID || b["redirect_uri"] != intlDeviceRedirect {
+		t.Fatalf("expected intl wrapper pair + biz team on refresh, got %+v", b)
+	}
+
+	// parseAuth handles qwenwork-intl OAuth JSON, respects r.Provider, ignores third-party creds, rejects local auth_kind.
+	intlRaw := []byte(`{"type":"qwenwork-intl","uid":"u_intl","token":"tok_i","refresh_token":"ref_i","origin":"https://gateway.qwenwork.ai"}`)
+	parsed, err := s.parseAuth(pluginapi.AuthParseRequest{Provider: providerIntlID, RawJSON: intlRaw})
+	if err != nil || !parsed.Handled || parsed.Auth.Provider != providerIntlID || parsed.Auth.ID != "qwenwork-intl-u_intl.json" || parsed.Auth.Attributes["auth_provider"] != providerIntlID {
+		t.Fatalf("unexpected intl parseAuth result: %+v err=%v", parsed, err)
+	}
+	if skipped, err := s.parseAuth(pluginapi.AuthParseRequest{Provider: providerID, RawJSON: intlRaw}); err != nil || skipped.Handled {
+		t.Fatalf("parseAuth should not handle qwenwork-intl when requested for qwenwork: %+v err=%v", skipped, err)
+	}
+	if other, err := s.parseAuth(pluginapi.AuthParseRequest{RawJSON: []byte(`{"type":"codex","token":"x"}`)}); err != nil || other.Handled {
+		t.Fatalf("parseAuth must ignore third-party credentials: %+v err=%v", other, err)
+	}
+	if _, err := s.parseAuth(pluginapi.AuthParseRequest{RawJSON: []byte(`{"type":"qwenwork-intl","auth_kind":"local","auth_dir":"C:\\QwenWork"}`)}); err == nil {
+		t.Fatalf("expected error for local auth_kind on qwenwork-intl")
+	}
+
+	// HostPolicy accepts qwenwork.ai / alibabacloud.com and continues blocking http, private IPs, and untrusted hosts.
+	policy := HostPolicy{
+		Resolve: func(_ context.Context, host string) ([]net.IPAddr, error) {
+			if strings.HasPrefix(host, "private.") {
+				return []net.IPAddr{{IP: net.ParseIP("10.0.0.1")}}, nil
+			}
+			return []net.IPAddr{{IP: net.ParseIP("47.88.1.1")}}, nil
+		},
+	}
+	if _, err := policy.ValidateOrigin(context.Background(), intlOrigin); err != nil {
+		t.Fatalf("intl origin rejected: %v", err)
+	}
+	if _, err := policy.ValidateOrigin(context.Background(), "http://gateway.qwenwork.ai"); err == nil {
+		t.Fatalf("http intl origin must be rejected")
+	}
+	if _, err := policy.ValidateOrigin(context.Background(), "https://private.qwenwork.ai"); err == nil {
+		t.Fatalf("private IP intl origin must be rejected")
+	}
+	if _, err := policy.ValidateMaaSBase(context.Background(), "https://maas.qwenwork.ai"); err != nil {
+		t.Fatalf("maas.qwenwork.ai rejected: %v", err)
+	}
+	if _, err := policy.ValidateMaaSBase(context.Background(), "https://dashscope.alibabacloud.com"); err != nil {
+		t.Fatalf("alibabacloud.com MaaS base rejected: %v", err)
+	}
+	if _, err := policy.ValidateMaaSBase(context.Background(), "https://evil.example.com"); err == nil {
+		t.Fatalf("untrusted MaaS base must be rejected")
+	}
+
+	if len(seenURLs) == 0 {
+		t.Fatalf("expected upstream calls to gateway.qwenwork.ai")
 	}
 }

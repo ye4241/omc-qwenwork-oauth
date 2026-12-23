@@ -43,8 +43,15 @@ var staticModelDefs = []modelDef{
 	{"minimax-m3.1-flash", "MiniMax-M3.1-Flash", "Lightweight multimodal model for office, agent and coding tasks", true, true, 1000000},
 }
 
-func buildModelInfos(defs []modelDef, prefix string) []pluginapi.ModelInfo {
+var intlStaticModelDefs = []modelDef{
+	{"qwork-auto", "Standard｜Qwen3.8-Flash", "Standard routing tier for everyday tasks with vision support", true, true, 200000},
+	{"qwork-advanced", "Pro", "Pro routing tier for complex tasks with vision support", true, true, 400000},
+	{"qwork-ultimate", "Flagship", "Flagship routing tier for large tasks with vision support", true, true, 1000000},
+}
+
+func buildModelInfos(defs []modelDef, prefix, owner string) []pluginapi.ModelInfo {
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+	owner = firstNonEmpty(owner, providerID)
 	out := make([]pluginapi.ModelInfo, 0, len(defs))
 	for _, m := range defs {
 		id := m.ID
@@ -62,7 +69,7 @@ func buildModelInfos(defs []modelDef, prefix string) []pluginapi.ModelInfo {
 		out = append(out, pluginapi.ModelInfo{
 			ID:                         id,
 			Object:                     "model",
-			OwnedBy:                    providerID,
+			OwnedBy:                    owner,
 			Type:                       "chat",
 			DisplayName:                firstNonEmpty(m.Name, m.ID),
 			Name:                       m.ID,
@@ -139,9 +146,9 @@ func parseDynamicModelListing(body []byte) []modelDef {
 	return defs
 }
 
-func (s *Service) discoverModels(callbackID string, cred ResolvedCredential) []modelDef {
+func (s *Service) discoverModels(callbackID string, cred ResolvedCredential, fallback []modelDef) []modelDef {
 	if s.RPC == nil || strings.TrimSpace(callbackID) == "" {
-		return staticModelDefs
+		return fallback
 	}
 	cacheKey := cred.cacheKey()
 	now := s.now()
@@ -157,15 +164,15 @@ func (s *Service) discoverModels(callbackID string, cred ResolvedCredential) []m
 	target := cred.Origin + qwenworkModelsPath
 	headers, err := buildCosyHeaders(target, cred, "", now.Unix())
 	if err != nil {
-		return staticModelDefs
+		return fallback
 	}
 	resp, err := s.doHTTP(callbackID, http.MethodGet, target, headers, nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return staticModelDefs
+		return fallback
 	}
 	defs := parseDynamicModelListing(resp.Body)
 	if len(defs) == 0 {
-		return staticModelDefs
+		return fallback
 	}
 
 	s.mu.Lock()
@@ -182,26 +189,31 @@ func (s *Service) modelsForAuth(req pluginapi.AuthModelRequest, callbackID strin
 	if len(req.StorageJSON) > 0 {
 		_ = json.Unmarshal(req.StorageJSON, &doc)
 	}
+	site, ok := resolveDocSite(doc, req.AuthProvider)
+	if !ok {
+		site = siteCN
+	}
 	metadataDisabled, _ := req.Metadata["disabled"].(bool)
 	if doc.Disabled || metadataDisabled {
-		return pluginapi.ModelResponse{Provider: providerID, Models: []pluginapi.ModelInfo{}}, nil
+		return pluginapi.ModelResponse{Provider: site.ProviderID, Models: []pluginapi.ModelInfo{}}, nil
 	}
 
-	defs := staticModelDefs
-	if cred, err := s.resolveCredential(req.StorageJSON); err == nil {
-		defs = s.discoverModels(callbackID, cred)
+	fallback := site.staticModels()
+	defs := fallback
+	if cred, err := s.resolveCredential(req.StorageJSON, site.ProviderID); err == nil {
+		defs = s.discoverModels(callbackID, cred, fallback)
 	}
 
-	rules := append([]string{}, req.Host.ExcludedModels[providerID]...)
+	rules := append([]string{}, req.Host.ExcludedModels[site.ProviderID]...)
 	rules = append(rules, doc.ExcludedModels...)
-	all := buildModelInfos(defs, s.config().ModelPrefix)
+	all := buildModelInfos(defs, s.config().ModelPrefix, site.ProviderID)
 	filtered := make([]pluginapi.ModelInfo, 0, len(all))
 	for _, m := range all {
 		if !modelMatchesAnyRule(m, rules) {
 			filtered = append(filtered, m)
 		}
 	}
-	return pluginapi.ModelResponse{Provider: providerID, Models: filtered}, nil
+	return pluginapi.ModelResponse{Provider: site.ProviderID, Models: filtered}, nil
 }
 
 func modelMatchesAnyRule(model pluginapi.ModelInfo, rules []string) bool {

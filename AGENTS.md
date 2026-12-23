@@ -11,7 +11,7 @@ OMC QwenWork OAuth provides QwenWork authentication, OpenAI-compatible execution
 
 ## Required contracts
 
-- **Identity**: Display name `OMC QwenWork OAuth`; plugin/artifact ID `omc-qwenwork-oauth`; provider identifier `qwenwork`.
+- **Identity**: Display name `OMC QwenWork OAuth`; plugin/artifact ID `omc-qwenwork-oauth`; provider identifiers `qwenwork` and `qwenwork-intl`.
 - **No custom plugin UI**: `management_api` serves only static embedded assets under `/v0/resource/plugins/omc-qwenwork-oauth/` (`logo.png`, `qwenwork.svg`, `omc.json`). Static handlers must never access credentials or the network.
 - **Host transport & security**: Route upstream HTTP and SSE through CPA host callbacks (`host.http.do`, `host.http.do_stream`). Enforce HTTPS, trusted domain allowlists, and non-private DNS resolution via `HostPolicy`. Never echo upstream bodies or tokens in error messages.
 - **Quota**: `quota.fetch` is strictly read-only (never calls refresh), never fabricates full or empty quota on upstream failure, and updates observed peak baselines atomically under a mutex.

@@ -229,3 +229,52 @@ func TestQuotaFetchBizSkipsWalletsAndBareCamelCaseWallets(t *testing.T) {
 		}
 	})
 }
+
+func TestQuotaFetchIntlUsesOnlyIntlGatewayAndIsReadOnly(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
+	var seenURLs []string
+	s := newTestService(t, func(method string, payload any) (json.RawMessage, error) {
+		if method != pluginabi.MethodHostHTTPDo {
+			t.Fatalf("unexpected method %s", method)
+		}
+		b, _ := json.Marshal(payload)
+		var wrap struct {
+			Request pluginapi.HTTPRequest `json:"request"`
+		}
+		_ = json.Unmarshal(b, &wrap)
+		seenURLs = append(seenURLs, wrap.Request.URL)
+		if strings.Contains(wrap.Request.URL, "/refresh") {
+			t.Fatalf("quota.fetch must remain read-only and never refresh: %s", wrap.Request.URL)
+		}
+		if !strings.HasPrefix(wrap.Request.URL, "https://gateway.qwenwork.ai/") {
+			t.Fatalf("intl quota must hit only gateway.qwenwork.ai, got %s", wrap.Request.URL)
+		}
+		if strings.Contains(wrap.Request.URL, "/account-context") {
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"data":{"user":{"id":"u1","is_biz":false},"plan":{"name":""},"quota":{"remaining":552.33,"total":null}}}`),
+			})
+		}
+		if strings.Contains(wrap.Request.URL, "/wallets") {
+			return json.Marshal(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Body:       []byte(`{"data":{"monthly_credits":{"total_balance":552.33}}}`),
+			})
+		}
+		t.Fatalf("unexpected URL %s", wrap.Request.URL)
+		return nil, nil
+	})
+	s.Now = func() time.Time { return fixedNow }
+
+	storage, _ := json.Marshal(CredentialFile{Type: providerIntlID, Token: "dt_intl", RefreshToken: "dtr_intl"})
+	res, err := s.fetchQuota(pluginapi.QuotaFetchRequest{AuthID: "intl1", Provider: providerIntlID, StorageJSON: storage}, "cb-intl-q")
+	if err != nil {
+		t.Fatalf("intl fetchQuota failed: %v", err)
+	}
+	if res.Subscription == nil || res.Subscription.Plan != providerIntlName {
+		t.Fatalf("expected fallback plan %q, got %+v", providerIntlName, res.Subscription)
+	}
+	if len(seenURLs) != 2 {
+		t.Fatalf("expected account-context and wallets calls on gateway.qwenwork.ai, got %+v", seenURLs)
+	}
+}

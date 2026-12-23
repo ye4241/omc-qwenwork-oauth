@@ -162,7 +162,7 @@ func (s *Service) fetchQuotaJSON(callbackID string, cred ResolvedCredential, tar
 
 // fetchQuota queries QwenWork account context and wallets without renewing credentials.
 func (s *Service) fetchQuota(req pluginapi.QuotaFetchRequest, callbackID string) (pluginapi.QuotaFetchResponse, error) {
-	cred, err := s.resolveCredential(req.StorageJSON)
+	cred, err := s.resolveCredential(req.StorageJSON, req.Provider)
 	if err != nil {
 		return pluginapi.QuotaFetchResponse{}, err
 	}
@@ -181,7 +181,11 @@ func (s *Service) fetchQuota(req pluginapi.QuotaFetchRequest, callbackID string)
 	now := s.now()
 	planName := strings.TrimSpace(acct.Data.Plan.Name)
 	if planName == "" {
-		planName = providerName
+		if site, ok := siteForProvider(cred.Provider); ok {
+			planName = site.ProviderName
+		} else {
+			planName = providerName
+		}
 	}
 
 	out := pluginapi.QuotaFetchResponse{

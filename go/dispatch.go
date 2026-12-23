@@ -227,20 +227,23 @@ func (s *Service) dispatch(method string, b []byte) (any, error) {
 		return map[string]any{}, nil
 
 	case pluginabi.MethodAuthIdentifier:
+		ids := supportedProviders()
 		return map[string]any{
 			"identifier":           providerID,
-			"identifiers":          []string{providerID},
-			"credential_providers": []string{providerID},
+			"identifiers":          ids,
+			"credential_providers": ids,
 			"entries": []pluginapi.AuthProviderEntry{
 				{Identifier: providerID, Name: providerName, Logo: providerLogo},
+				{Identifier: providerIntlID, Name: providerIntlName, Logo: providerLogo},
 			},
 		}, nil
 
 	case pluginabi.MethodExecutorIdentifier, pluginabi.MethodQuotaIdentifier:
+		ids := supportedProviders()
 		return map[string]any{
 			"identifier":           providerID,
-			"identifiers":          []string{providerID},
-			"credential_providers": []string{providerID},
+			"identifiers":          ids,
+			"credential_providers": ids,
 		}, nil
 
 	case pluginabi.MethodAuthLoginStart:
@@ -317,7 +320,7 @@ func (s *Service) dispatch(method string, b []byte) (any, error) {
 
 	case pluginabi.MethodQuotaDescribe:
 		return pluginapi.QuotaDescribeResponse{
-			SupportedProviders: []string{providerID},
+			SupportedProviders: supportedProviders(),
 			DisplayName:        providerName,
 			SupportsReset:      false,
 		}, nil
