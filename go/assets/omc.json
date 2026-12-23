@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "plugin_id": "omc-qwenwork-oauth",
-  "plugin_version": "0.2.111",
+  "plugin_version": "0.2.112",
   "i18n": {
     "description": {
       "zh": "专为 Oh-My-CPA 适配，兼容 CLIProxyAPI 的原生千问办公（QwenWork）与国际站（QwenWork Intl, qwenwork.ai）提供商插件，支持 PKCE OAuth 设备码登录、凭证文件导入、OpenAI 兼容对话执行与标准化额度展示。",
