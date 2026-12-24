@@ -78,7 +78,33 @@ func (s *Service) releaseUpstreamStream(id string) {
 	s.mu.Unlock()
 }
 
-func (s *Service) prepareExecution(req executorRPCRequest, stream bool) (ResolvedCredential, string, []byte, error) {
+func isAuthStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+func (s *Service) readStreamErrorBody(id string) []byte {
+	var buf []byte
+	for len(buf) < maxStreamErrBytes {
+		chunk, err := s.readUpstreamStream(id)
+		if err != nil {
+			break
+		}
+		if len(chunk.Payload) > 0 {
+			remain := maxStreamErrBytes - len(buf)
+			if len(chunk.Payload) > remain {
+				buf = append(buf, chunk.Payload[:remain]...)
+				break
+			}
+			buf = append(buf, chunk.Payload...)
+		}
+		if chunk.Error != "" || chunk.Done {
+			break
+		}
+	}
+	return buf
+}
+
+func (s *Service) prepareExecutionBody(req executorRPCRequest, stream bool) (ResolvedCredential, string, map[string]any, error) {
 	if req.Format != "" && req.Format != "openai" && req.Format != "chat-completions" {
 		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: only OpenAI Chat Completions is supported", http.StatusBadRequest)
 	}
@@ -99,19 +125,27 @@ func (s *Service) prepareExecution(req executorRPCRequest, stream bool) (Resolve
 	if err := json.Unmarshal(payload, &body); err != nil || body == nil {
 		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: payload must be a JSON object", http.StatusBadRequest)
 	}
+	cred, err := s.resolveCredential(req.StorageJSON, req.AuthProvider)
+	if err != nil {
+		return ResolvedCredential{}, "", nil, err
+	}
 	body["model"] = clean
 	body["stream"] = stream
 	if isKimiModel(clean) {
 		padKimiToolCallContent(body)
 	}
+	s.applyKnownToolRefFixes(body, refModelKey(cred.Provider, clean))
+	return cred, clean, body, nil
+}
+
+func (s *Service) prepareExecution(req executorRPCRequest, stream bool) (ResolvedCredential, string, []byte, error) {
+	cred, clean, body, err := s.prepareExecutionBody(req, stream)
+	if err != nil {
+		return ResolvedCredential{}, "", nil, err
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return ResolvedCredential{}, "", nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: failed to encode request payload", http.StatusBadRequest)
-	}
-
-	cred, err := s.resolveCredential(req.StorageJSON, req.AuthProvider)
-	if err != nil {
-		return ResolvedCredential{}, "", nil, err
 	}
 	return cred, clean, raw, nil
 }
@@ -125,12 +159,19 @@ func (s *Service) resolveExecutionBase(ticket *sessionTicket) (string, error) {
 }
 
 func (s *Service) execute(req executorRPCRequest) (pluginapi.ExecutorResponse, error) {
-	cred, cleanModel, body, err := s.prepareExecution(req, false)
+	cred, cleanModel, body, err := s.prepareExecutionBody(req, false)
 	if err != nil {
 		return pluginapi.ExecutorResponse{}, err
 	}
+	modelKey := refModelKey(cred.Provider, cleanModel)
+	authRetried := false
+	mended := 0
 
-	for attempt := 0; attempt < 2; attempt++ {
+	for {
+		rawBody, err := json.Marshal(body)
+		if err != nil {
+			return pluginapi.ExecutorResponse{}, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: failed to encode request payload", http.StatusBadRequest)
+		}
 		ticket, err := s.ensureSession(req.Callback, cred)
 		if err != nil {
 			return pluginapi.ExecutorResponse{}, err
@@ -145,15 +186,20 @@ func (s *Service) execute(req executorRPCRequest) (pluginapi.ExecutorResponse, e
 			"Accept":          {"application/json"},
 			"Accept-Encoding": {"identity"},
 		}
-		resp, err := s.doHTTP(req.Callback, http.MethodPost, base+"/v1/chat/completions", h, body)
+		resp, err := s.doHTTP(req.Callback, http.MethodPost, base+"/v1/chat/completions", h, rawBody)
 		if err != nil {
 			return pluginapi.ExecutorResponse{}, err
 		}
-		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && attempt == 0 {
+		if isAuthStatus(resp.StatusCode) && !authRetried {
+			authRetried = true
 			s.invalidateSession(cred)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if !isAuthStatus(resp.StatusCode) && mended < 2 && s.mendToolRefs(resp.Body, body, modelKey) {
+				mended++
+				continue
+			}
 			return pluginapi.ExecutorResponse{}, s.classifyUpstreamError(resp.StatusCode, resp.Headers)
 		}
 		normalized := normalizeResponseModel(resp.Body, cleanModel)
@@ -163,7 +209,6 @@ func (s *Service) execute(req executorRPCRequest) (pluginapi.ExecutorResponse, e
 		}
 		return pluginapi.ExecutorResponse{Payload: normalized, Headers: outHeaders}, nil
 	}
-	return pluginapi.ExecutorResponse{}, fault("invalid_auth", "qwenwork: upstream authentication failed", http.StatusUnauthorized)
 }
 
 func (s *Service) executeStream(req executorRPCRequest) (map[string]any, error) {
@@ -171,14 +216,20 @@ func (s *Service) executeStream(req executorRPCRequest) (map[string]any, error) 
 	if streamID == "" {
 		return nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: output stream_id is required", http.StatusBadRequest)
 	}
-	cred, cleanModel, body, err := s.prepareExecution(req, true)
+	cred, cleanModel, body, err := s.prepareExecutionBody(req, true)
 	if err != nil {
 		return nil, err
 	}
+	modelKey := refModelKey(cred.Provider, cleanModel)
 
 	var up upstreamStream
-	opened := false
-	for attempt := 0; attempt < 2; attempt++ {
+	authRetried := false
+	mended := 0
+	for {
+		rawBody, err := json.Marshal(body)
+		if err != nil {
+			return nil, fault(pluginabi.ErrorCodeRequestScoped, "qwenwork: failed to encode request payload", http.StatusBadRequest)
+		}
 		ticket, err := s.ensureSession(req.Callback, cred)
 		if err != nil {
 			return nil, err
@@ -193,25 +244,30 @@ func (s *Service) executeStream(req executorRPCRequest) (map[string]any, error) 
 			"Accept":          {"text/event-stream"},
 			"Accept-Encoding": {"identity"},
 		}
-		cand, err := s.openUpstreamStream(req.Callback, base+"/v1/chat/completions", h, body)
+		cand, err := s.openUpstreamStream(req.Callback, base+"/v1/chat/completions", h, rawBody)
 		if err != nil {
 			return nil, err
 		}
-		if (cand.Status == http.StatusUnauthorized || cand.Status == http.StatusForbidden) && attempt == 0 {
+		if isAuthStatus(cand.Status) && !authRetried {
 			s.closeUpstreamStream(cand.ID)
+			authRetried = true
 			s.invalidateSession(cred)
 			continue
 		}
 		if cand.Status < 200 || cand.Status >= 300 {
+			var errBody []byte
+			if !isAuthStatus(cand.Status) && mended < 2 && toolsMayHaveRef(body) {
+				errBody = s.readStreamErrorBody(cand.ID)
+			}
 			s.closeUpstreamStream(cand.ID)
+			if len(errBody) > 0 && s.mendToolRefs(errBody, body, modelKey) {
+				mended++
+				continue
+			}
 			return nil, s.classifyUpstreamError(cand.Status, cand.Headers)
 		}
 		up = cand
-		opened = true
 		break
-	}
-	if !opened {
-		return nil, fault("invalid_auth", "qwenwork: upstream authentication failed", http.StatusUnauthorized)
 	}
 
 	s.mu.Lock()
@@ -289,7 +345,7 @@ func (s *Service) classifyUpstreamError(status int, h http.Header) *pluginabi.Er
 	code := "upstream_error"
 	message := "qwenwork: upstream returned HTTP " + strconv.Itoa(status)
 	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case isAuthStatus(status):
 		code = "invalid_auth"
 		message = "qwenwork: upstream authentication rejected (HTTP " + strconv.Itoa(status) + ")"
 	case status == http.StatusTooManyRequests:
